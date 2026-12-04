@@ -58,6 +58,8 @@ WEB_BUILD_DIR = Path(
     )
 )
 API_PATH_PREFIXES = (
+    "api",
+    "docs",
     "health",
     "auth",
     "inventory",
@@ -66,6 +68,8 @@ API_PATH_PREFIXES = (
     "reports",
     "staff",
     "staff-roster",
+    "openapi.json",
+    "redoc",
 )
 
 app.add_middleware(

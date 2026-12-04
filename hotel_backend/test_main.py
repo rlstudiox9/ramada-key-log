@@ -101,6 +101,9 @@ class FrontendFallbackTests(unittest.TestCase):
             asset_file.write_text("bootstrap();", encoding="utf-8")
 
             with patch.object(main, "WEB_BUILD_DIR", build_dir):
+                root_page = asyncio.run(
+                    main.serve_frontend("", self._request(""))
+                )
                 page = asyncio.run(
                     main.serve_frontend(
                         "dashboard/keys", self._request("dashboard/keys")
@@ -113,6 +116,7 @@ class FrontendFallbackTests(unittest.TestCase):
                     )
                 )
 
+            self.assertEqual(Path(root_page.path), index_file.resolve())
             self.assertEqual(Path(page.path), index_file.resolve())
             self.assertEqual(Path(asset.path), asset_file.resolve())
 
@@ -122,15 +126,21 @@ class FrontendFallbackTests(unittest.TestCase):
                 "<html>Ramada</html>", encoding="utf-8"
             )
             with patch.object(main, "WEB_BUILD_DIR", Path(directory)):
-                with self.assertRaises(main.HTTPException) as error:
-                    asyncio.run(
-                        main.serve_frontend(
-                            "reports/daily/unknown",
-                            self._request("reports/daily/unknown"),
-                        )
-                    )
+                for api_path in (
+                    "reports/daily/unknown",
+                    "api/unknown",
+                    "docs/unknown",
+                ):
+                    with self.subTest(api_path=api_path):
+                        with self.assertRaises(main.HTTPException) as error:
+                            asyncio.run(
+                                main.serve_frontend(
+                                    api_path,
+                                    self._request(api_path),
+                                )
+                            )
 
-            self.assertEqual(error.exception.status_code, 404)
+                        self.assertEqual(error.exception.status_code, 404)
 
     def test_daily_report_api_route_precedes_frontend_fallback(self):
         route_paths = [route.path for route in main.app.routes]
@@ -138,6 +148,13 @@ class FrontendFallbackTests(unittest.TestCase):
             route_paths.index("/reports/daily/latest"),
             route_paths.index("/{frontend_path:path}"),
         )
+
+    def test_api_documentation_routes_precede_frontend_fallback(self):
+        route_paths = [route.path for route in main.app.routes]
+        fallback_index = route_paths.index("/{frontend_path:path}")
+        for route_path in ("/health", "/docs", "/openapi.json", "/redoc"):
+            with self.subTest(route_path=route_path):
+                self.assertLess(route_paths.index(route_path), fallback_index)
 
 
 class CarryForwardTests(unittest.TestCase):
