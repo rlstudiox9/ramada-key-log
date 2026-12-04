@@ -75,6 +75,45 @@ class HealthCheckTests(unittest.TestCase):
     def test_health_endpoint_is_public_and_lightweight(self):
         self.assertEqual(main.health_check(), {"status": "ok"})
 
+    def test_asgi_health_api_docs_and_flutter_routes_return_success(self):
+        async def request(path):
+            messages = []
+
+            async def receive():
+                return {"type": "http.request", "body": b"", "more_body": False}
+
+            async def send(message):
+                messages.append(message)
+
+            scope = {
+                "type": "http",
+                "asgi": {"version": "3.0", "spec_version": "2.3"},
+                "http_version": "1.1",
+                "method": "GET",
+                "scheme": "http",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": b"",
+                "root_path": "",
+                "headers": [
+                    (b"host", b"testserver"),
+                    (b"accept", b"text/html"),
+                ],
+                "client": ("testclient", 50000),
+                "server": ("testserver", 80),
+                "state": {},
+            }
+            await main.app(scope, receive, send)
+            return next(
+                message["status"]
+                for message in messages
+                if message["type"] == "http.response.start"
+            )
+
+        for path in ("/health", "/docs", "/openapi.json", "/dashboard/keys"):
+            with self.subTest(path=path):
+                self.assertEqual(asyncio.run(request(path)), 200)
+
 
 class FrontendFallbackTests(unittest.TestCase):
     def _request(self, path):
