@@ -11,7 +11,7 @@ void main() {
         entries: entries,
         id: 'key-1',
         shiftDate: '2026-10-27',
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
         issuedDateTime: '27-Oct-2026 08:15 AM',
         issuingStaff: 'Front Desk',
         roomOrAccess: 'Room 405',
@@ -32,8 +32,9 @@ void main() {
           id: 'key-1',
           sNo: 1,
           shiftDate: '2026-10-26',
-          shiftPeriod: 'Night (23:00 - 07:00)',
+          shiftPeriod: 'Night (00:00 - 09:00)',
           issuedDateTime: '26-Oct-2026 11:30 PM',
+          checkOutDate: '2026-10-30',
           issuingStaff: 'Night Auditor',
           roomOrAccess: 'Room 218',
           qtyIssued: 3,
@@ -44,7 +45,7 @@ void main() {
       final carriedCount = KeyLogLogic.carryForwardPending(
         entries: entries,
         shiftDate: '2026-10-27',
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
         issuedDateTime: '27-Oct-2026 07:00 AM',
         issuingStaff: 'Morning Staff',
       );
@@ -54,6 +55,8 @@ void main() {
       expect(carried.isCarriedForward, isTrue);
       expect(carried.carriedFromId, 'key-1');
       expect(carried.originalShiftDate, '2026-10-26');
+      expect(carried.issuedDateTime, '26-Oct-2026 11:30 PM');
+      expect(carried.checkOutDate, '2026-10-30');
       expect(carried.qtyIssued, 2);
       expect(carried.qtyReturned, 0);
 
@@ -61,7 +64,7 @@ void main() {
         KeyLogLogic.carryForwardPending(
           entries: entries,
           shiftDate: '2026-10-27',
-          shiftPeriod: 'Morning (07:00 - 15:00)',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
           issuedDateTime: '27-Oct-2026 07:01 AM',
           issuingStaff: 'Morning Staff',
         ),
@@ -76,7 +79,7 @@ void main() {
           id: 'key-1',
           sNo: 1,
           shiftDate: '2026-10-25',
-          shiftPeriod: 'Morning (07:00 - 15:00)',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
           issuedDateTime: '25-Oct-2026 08:00 AM',
           issuingStaff: 'Staff',
           roomOrAccess: 'Room 102',
@@ -86,7 +89,7 @@ void main() {
       KeyLogLogic.carryForwardPending(
         entries: entries,
         shiftDate: '2026-10-26',
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
         issuedDateTime: '26-Oct-2026 07:00 AM',
         issuingStaff: 'Staff',
       );
@@ -95,7 +98,7 @@ void main() {
         KeyLogLogic.carryForwardPending(
           entries: entries,
           shiftDate: '2026-10-27',
-          shiftPeriod: 'Morning (07:00 - 15:00)',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
           issuedDateTime: '27-Oct-2026 07:00 AM',
           issuingStaff: 'Staff',
         ),
@@ -111,7 +114,7 @@ void main() {
           id: 'returned',
           sNo: 1,
           shiftDate: '2026-10-27',
-          shiftPeriod: 'Morning (07:00 - 15:00)',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
           issuedDateTime: '27-Oct-2026 08:00 AM',
           issuingStaff: 'Staff',
           roomOrAccess: 'Room 101',
@@ -122,7 +125,7 @@ void main() {
           id: 'missing',
           sNo: 2,
           shiftDate: '2026-10-27',
-          shiftPeriod: 'Morning (07:00 - 15:00)',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
           issuedDateTime: '27-Oct-2026 09:00 AM',
           issuingStaff: 'Staff',
           roomOrAccess: 'Room 102',
@@ -134,7 +137,7 @@ void main() {
 
       final metrics = KeyLogMetrics.calculate(
         entries,
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
       );
 
       expect(metrics.totalInventory, 70);
@@ -143,6 +146,45 @@ void main() {
       expect(metrics.missingKeys, 1);
       expect(metrics.currentlyWithGuest, 2);
       expect(metrics.remainingInFd, 67);
+      expect(
+        metrics.totalInventory,
+        metrics.remainingInFd + metrics.handoverToGuest + metrics.missingKeys,
+      );
+    });
+
+    test('counts only explicitly missing outstanding keys, not pending keys',
+        () {
+      final metrics = KeyLogMetrics.calculate([
+        KeyIssuanceItem(
+          id: 'pending',
+          sNo: 1,
+          shiftDate: '2026-10-27',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
+          issuedDateTime: '27-Oct-2026 08:00 AM',
+          issuingStaff: 'Staff',
+          roomOrAccess: 'Room 101',
+          qtyIssued: 3,
+          qtyReturned: 1,
+        ),
+        KeyIssuanceItem(
+          id: 'partially-missing',
+          sNo: 2,
+          shiftDate: '2026-10-27',
+          shiftPeriod: 'Morning (08:00 - 17:00)',
+          issuedDateTime: '27-Oct-2026 09:00 AM',
+          issuingStaff: 'Staff',
+          roomOrAccess: 'Room 102',
+          qtyIssued: 3,
+          qtyReturned: 1,
+          isMissing: true,
+          missingQty: 1,
+        ),
+      ]);
+
+      expect(metrics.returnFromGuest, 2);
+      expect(metrics.handoverToGuest, 3);
+      expect(metrics.missingKeys, 1);
+      expect(metrics.remainingInFd, 66);
       expect(
         metrics.totalInventory,
         metrics.remainingInFd + metrics.handoverToGuest + metrics.missingKeys,

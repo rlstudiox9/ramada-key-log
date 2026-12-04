@@ -49,7 +49,7 @@ class ApiService {
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
               'API_BASE_URL',
-              defaultValue: 'https://ramada-key-log.onrender.com',
+              defaultValue: 'https://ramadakeys.onrender.com',
             ));
 
   final http.Client _client;
@@ -484,7 +484,7 @@ class ApiService {
       ),
       headers: {
         'content-type': 'application/json',
-        'authorization': '******',
+        'authorization': 'Bearer $accessToken',
       },
       body: jsonEncode({
         'staff_name': item.issuingStaff,
@@ -503,7 +503,7 @@ class ApiService {
   }) async {
     final response = await _client.delete(
       _baseUri.resolve('/logs/${Uri.encodeComponent(id)}'),
-      headers: {'authorization': '******'},
+      headers: {'authorization': 'Bearer $accessToken'},
     );
     _checkResponse(response, expectedStatusCode: 200);
   }

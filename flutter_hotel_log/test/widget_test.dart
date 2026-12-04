@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:intl/intl.dart';
 import 'package:ramada_key_log/main.dart';
 import 'package:ramada_key_log/services/api_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -84,6 +85,14 @@ void main() {
           expect(request.headers['authorization'], 'Bearer reception-session');
           return http.Response(jsonEncode(storedLogs.reversed.toList()), 200);
         }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response('{"shift_period":null}', 200);
+        }
         if (request.method == 'POST' &&
             request.url.path == '/logs/carry-forward') {
           return http.Response('{"carried_count":0}', 200);
@@ -107,9 +116,44 @@ void main() {
     expect(find.text('Login'), findsOneWidget);
     expect(find.text('Admin access is provisioned by hotel management.'),
         findsOneWidget);
+    final rememberOption = tester.widget<CheckboxListTile>(find.byKey(
+      const ValueKey('auth:remember-username'),
+    ));
+    expect(rememberOption.title, isA<Text>());
+    expect(
+      (rememberOption.title! as Text).style!.color,
+      RamadaColors.charcoalDark,
+    );
 
     await tester.tap(find.text('Forgot password?'));
     await tester.pumpAndSettle();
+    final forgotDialog = tester.widget<AlertDialog>(find.byType(AlertDialog));
+    expect(forgotDialog.backgroundColor, RamadaColors.charcoalSurface);
+    final usernameField = tester.widget<TextField>(
+      find.byKey(const ValueKey('forgot-username')),
+    );
+    expect(usernameField.style?.color, Colors.white);
+    expect(
+      usernameField.decoration?.fillColor,
+      RamadaColors.charcoalRaised,
+    );
+    expect(
+      tester
+          .widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'))
+          .style
+          ?.foregroundColor
+          ?.resolve({}),
+      Colors.white,
+    );
+    expect(
+      tester
+          .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Request reset'))
+          .style
+          ?.backgroundColor
+          ?.resolve({}),
+      RamadaColors.burgundy,
+    );
     await tester.enterText(
         find.byKey(const ValueKey('forgot-username')), 'rehan');
     await tester.tap(find.text('Request reset'));
@@ -117,6 +161,19 @@ void main() {
     expect(
       find.textContaining('If the account exists'),
       findsOneWidget,
+    );
+    final confirmationBanner = tester.widget<SnackBar>(find.byType(SnackBar));
+    expect(confirmationBanner.behavior, SnackBarBehavior.floating);
+    expect(
+      confirmationBanner.backgroundColor,
+      RamadaColors.charcoalSurface,
+    );
+    expect(
+      tester
+          .widget<Text>(find.textContaining('If the account exists'))
+          .style
+          ?.color,
+      Colors.white,
     );
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
@@ -138,7 +195,9 @@ void main() {
     expect(find.textContaining('Reception / Front Desk'), findsOneWidget);
     expect(find.byTooltip('Manage key stock'), findsNothing);
 
-    await tester.tap(find.text('Issue Key Card'));
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('+ Issue Key'));
     await tester.pumpAndSettle();
     final staffNameField = find.byKey(const ValueKey('issue:staff-name'));
     expect(staffNameField, findsOneWidget);
@@ -146,6 +205,11 @@ void main() {
     await tester.tap(staffNameField);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Jonayed (08:00 - 17:00)').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('issue:check-out-date')));
+    await tester.pumpAndSettle();
+    expect(find.byType(CalendarDatePicker), findsOneWidget);
+    await tester.tap(find.text('OK'));
     await tester.pumpAndSettle();
     final roomField = find.byWidgetPredicate(
       (widget) =>
@@ -173,14 +237,20 @@ void main() {
     );
     expect(storedLogs.single['room_no'], 'Room 405');
     expect(storedLogs.single['staff_name'], 'Jonayed');
-    expect(find.byTooltip('Delete log'), findsNothing);
-    expect(find.byTooltip('Edit log'), findsNothing);
+    expect(
+      storedLogs.single['check_out_date'],
+      matches(RegExp(r'^\d{4}-\d{2}-\d{2}$')),
+    );
+    expect(find.byTooltip('Delete log (audited)'), findsOneWidget);
+    expect(find.byTooltip('Correct log (audited)'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
     await tester.pumpAndSettle();
     expect(find.text('Welcome Back'), findsNothing);
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
     expect(find.text('Room 405'), findsOneWidget);
     expect(requests.any((request) => request.url.path == '/auth/me'), isTrue);
 
@@ -193,6 +263,8 @@ void main() {
     await tester.enterText(_field('Username'), 'rehan');
     await tester.enterText(_field('Password'), 'frontdesk123');
     await tester.tap(find.text('Login'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Key log'));
     await tester.pumpAndSettle();
     expect(find.text('Room 405'), findsOneWidget);
   });
@@ -275,6 +347,10 @@ void main() {
             200,
           );
         }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
         if (request.method == 'PUT' && request.url.path == '/admin/inventory') {
           final payload = jsonDecode(request.body) as Map<String, dynamic>;
           inventory = payload['total_inventory'] as int;
@@ -313,7 +389,13 @@ void main() {
     await tester.tap(find.byTooltip('Manage staff roster'));
     await tester.pumpAndSettle();
     expect(find.text('Manage Staff Roster'), findsOneWidget);
-    expect(find.text('Jonayed'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog).last,
+        matching: find.text('Jonayed'),
+      ),
+      findsOneWidget,
+    );
     await tester.enterText(
       find.byKey(const ValueKey('roster:add-name')),
       'Night Supervisor',
@@ -324,7 +406,13 @@ void main() {
     );
     await tester.tap(find.text('Add'));
     await tester.pumpAndSettle();
-    expect(find.text('Night Supervisor'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog).last,
+        matching: find.text('Night Supervisor'),
+      ),
+      findsOneWidget,
+    );
     await tester.tap(find.byType(Switch).first);
     await tester.pumpAndSettle();
     expect(
@@ -408,6 +496,14 @@ void main() {
         if (request.method == 'GET' && request.url.path == '/logs') {
           return http.Response(jsonEncode(logs.reversed.toList()), 200);
         }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response('{"shift_period":null}', 200);
+        }
         if (request.method == 'PUT' && request.url.path == '/logs/42') {
           updatedPayload = jsonDecode(request.body) as Map<String, dynamic>;
           logs.last.addAll(updatedPayload!);
@@ -428,18 +524,32 @@ void main() {
     await tester.tap(find.text('Login'));
     await tester.pumpAndSettle();
 
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
     final table = tester.widget<DataTable>(find.byType(DataTable));
     expect(
       table.rows.map((row) => (row.cells.first.child as Text).data),
       ['1', '2'],
     );
-
-    await tester.tap(find.byTooltip('Dark theme'));
-    await tester.pumpAndSettle();
+    final tableCard = find.ancestor(
+      of: find.byType(DataTable),
+      matching: find.byType(Card),
+    );
+    expect(
+      tester.getSize(find.byType(DataTable)).width,
+      lessThanOrEqualTo(tester.getSize(tableCard.first).width),
+    );
     final darkTableTheme =
         Theme.of(tester.element(find.byType(DataTable))).dataTableTheme;
     expect(darkTableTheme.headingTextStyle?.color, RamadaColors.goldLight);
     expect(darkTableTheme.dataTextStyle?.color, const Color(0xFFF1F1F1));
+
+    await tester.tap(find.text('Overview'));
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('staff-performance-donut')), findsOneWidget);
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
 
     final returnButton = find.widgetWithText(ElevatedButton, 'Return').first;
     await tester.ensureVisible(returnButton);
@@ -459,6 +569,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(updatedPayload?['received_by'], 'Azizul');
     expect(updatedPayload?['qty_return'], 3);
+    expect(find.text('Returned'), findsOneWidget);
   });
 
   testWidgets('staff inventory refreshes after an admin-side stock update',
@@ -487,6 +598,14 @@ void main() {
         if (request.method == 'GET' && request.url.path == '/logs') {
           return http.Response('[]', 200);
         }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response('{"shift_period":null}', 200);
+        }
         if (request.method == 'POST' &&
             request.url.path == '/logs/carry-forward') {
           return http.Response('{"carried_count":0}', 200);
@@ -501,13 +620,468 @@ void main() {
     await tester.enterText(_field('Password'), 'frontdesk123');
     await tester.tap(find.text('Login'));
     await tester.pumpAndSettle();
-    expect(find.text('70 Pcs'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('inventory-metric-Total Keys')),
+        matching: find.text('70'),
+      ),
+      findsOneWidget,
+    );
     expect(find.byTooltip('Manage key stock'), findsNothing);
 
     inventory = 85;
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpAndSettle();
-    expect(find.text('85 Pcs'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('inventory-metric-Total Keys')),
+        matching: find.text('85'),
+      ),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('front desk metrics include explicitly missing active keys',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final issuedAt = DateTime.now().subtract(const Duration(hours: 2));
+    final returnedAt = issuedAt.add(const Duration(hours: 1));
+    final activeLogs = [
+      {
+        ..._logJson(id: 51, room: 'Room 501', staff: 'Front Desk'),
+        'issued_date': issuedAt.toIso8601String(),
+        'qty_issue': 3,
+        'qty_return': 1,
+        'returned_time': returnedAt.toIso8601String(),
+        'received_by': 'Front Desk',
+        'status': 'MISSING',
+        'is_missing': true,
+        'missing_qty': 1,
+      },
+      {
+        ..._logJson(id: 52, room: 'Room 502', staff: 'Front Desk'),
+        'qty_issue': 3,
+        'qty_return': 1,
+      },
+    ];
+    final service = ApiService(
+      client: MockClient((request) async {
+        if (request.method == 'POST' && request.url.path == '/auth/login') {
+          return http.Response(
+            jsonEncode(_sessionJson(role: 'reception')),
+            200,
+          );
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          return http.Response(jsonEncode(activeLogs), 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response('{"shift_period":null}', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('Username'), 'rehan');
+    await tester.enterText(_field('Password'), 'frontdesk123');
+    await tester.tap(find.text('Login'));
+    await tester.pumpAndSettle();
+
+    for (final (label, count) in [
+      ('Total Keys', '70'),
+      ('Handover Issued', '3'),
+      ('Return from Guest', '2'),
+      ('Missing', '1'),
+      ('Available at Desk', '66'),
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byKey(ValueKey('inventory-metric-$label')),
+          matching: find.text(count),
+        ),
+        findsOneWidget,
+      );
+    }
+
+    await tester.tap(find.text('Key log').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('key-log-view-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.text('Key issued'), findsWidgets);
+    expect(find.text('Key returned'), findsNWidgets(2));
+    expect(find.text('Key marked missing'), findsOneWidget);
+    expect(find.textContaining('Received by Front Desk'), findsOneWidget);
+    expect(
+      find.text(DateFormat('d MMM yyyy · HH:mm').format(returnedAt)),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('staff can select a duty shift and manage logs with audit',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final activeShift = _currentShift();
+    final logs = [
+      {
+        ..._logJson(id: 61, room: 'Room 601', staff: 'Jonayed'),
+        'check_out_date': DateTime.now()
+            .subtract(const Duration(days: 1))
+            .toIso8601String()
+            .substring(0, 10),
+        'shift_period': activeShift,
+      },
+    ];
+    String? assignedShift;
+    var shiftEndpointMissing = false;
+    final requests = <http.Request>[];
+    final service = ApiService(
+      client: MockClient((request) async {
+        requests.add(request);
+        if (request.method == 'POST' && request.url.path == '/auth/login') {
+          return http.Response(
+            jsonEncode(_sessionJson(role: 'reception')),
+            200,
+          );
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          return http.Response(jsonEncode(logs), 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response(
+            jsonEncode({
+              'shift_date': request.url.queryParameters['shift_date'],
+              'shift_period': assignedShift,
+            }),
+            200,
+          );
+        }
+        if (request.method == 'PUT' &&
+            request.url.path == '/staff/shift-assignment') {
+          if (shiftEndpointMissing) {
+            return http.Response('Not found', 404);
+          }
+          assignedShift = (jsonDecode(request.body)
+              as Map<String, dynamic>)['shift_period'] as String;
+          return http.Response(
+            jsonEncode({
+              'shift_date': (jsonDecode(request.body)
+                  as Map<String, dynamic>)['shift_date'],
+              'shift_period': assignedShift,
+            }),
+            200,
+          );
+        }
+        if (request.method == 'PUT' &&
+            request.url.path == '/logs/61/correction') {
+          final correction = jsonDecode(request.body) as Map<String, dynamic>;
+          logs.single.addAll(correction);
+          return http.Response('{"message":"corrected and audited"}', 200);
+        }
+        if (request.method == 'DELETE' && request.url.path == '/logs/61') {
+          logs.clear();
+          return http.Response('{"message":"deleted and audited"}', 200);
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('Username'), 'rehan');
+    await tester.enterText(_field('Password'), 'frontdesk123');
+    await tester.tap(find.text('Login'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Operations overview'), findsOneWidget);
+    expect(find.text('Export PDF/Excel'), findsOneWidget);
+    expect(find.textContaining('Available ·'), findsOneWidget);
+    await tester.tap(find.text('Export PDF/Excel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Download PDF'), findsOneWidget);
+    expect(find.text('Download Excel workbook'), findsOneWidget);
+    await tester.tapAt(const Offset(12, 100));
+    await tester.pumpAndSettle();
+    expect(find.text('KEY INVENTORY'), findsOneWidget);
+    expect(find.text('RAMADA BY WYNDHAM'), findsOneWidget);
+    expect(find.byType(NavigationRail), findsOneWidget);
+    await tester.tap(find.text('Key log').first);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('key-log-search-field')), findsOneWidget);
+    final navbarBottom =
+        tester.getBottomLeft(find.byType(PreferredSize).first).dy;
+    final pageContentTop =
+        tester.getTopLeft(find.byType(SingleChildScrollView).first).dy;
+    expect(pageContentTop, closeTo(navbarBottom, 1));
+    final keyOperationsTop = tester.getTopLeft(find.text('Key Operations')).dy;
+    final keyLogSearchTop = tester
+        .getTopLeft(find.byKey(const ValueKey('key-log-search-field')))
+        .dy;
+    expect(keyOperationsTop, lessThan(80));
+    expect(keyLogSearchTop - keyOperationsTop, lessThan(65));
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('key-log-filter-ALL'))).dy -
+          keyLogSearchTop,
+      lessThan(75),
+    );
+    expect(find.text('Long-Stay'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('key-log-view-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('key-log-timeline')), findsOneWidget);
+    expect(find.text('Key issued'), findsOneWidget);
+    expect(find.text('Room 601'), findsOneWidget);
+    expect(find.textContaining('Jonayed on duty'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('key-log-view-toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byType(DataTable), findsOneWidget);
+    expect(find.byKey(const ValueKey('key-log-filter-ALL')), findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('key-log-filter-PENDING')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('key-log-filter-RETURNED')));
+    await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<ChoiceChip>(
+            find.byKey(const ValueKey('key-log-filter-RETURNED')),
+          )
+          .selected,
+      isTrue,
+    );
+    await tester.tap(find.byKey(const ValueKey('key-log-filter-ALL')));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(DataTable))).brightness,
+      Brightness.dark,
+    );
+    expect(
+      tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex,
+      1,
+    );
+    await tester.tap(find.text('Reports').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Reports & Analytics'), findsOneWidget);
+    expect(find.text('Historical key activity'), findsOneWidget);
+    await tester.tap(find.byTooltip('Light theme'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.text('Historical key activity')).style?.color,
+      RamadaColors.charcoalDark,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.text('Latest entries across all recorded dates and shifts'),
+          )
+          .style
+          ?.color,
+      const Color(0xFF475569),
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.text('Room 601  ·  Jonayed'),
+          )
+          .style
+          ?.color,
+      RamadaColors.charcoalDark,
+    );
+    expect(
+      Theme.of(tester.element(find.byType(Card).first)).cardTheme.color,
+      Colors.white,
+    );
+    final reportCardShape = tester.widget<Card>(find.byType(Card).last).shape!
+        as RoundedRectangleBorder;
+    expect(
+      reportCardShape.side.color,
+      const Color(0xFFD1D9E3),
+    );
+    await tester.tap(find.byTooltip('Dark theme'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overview'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Search Room'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('key-log-search-field')), findsOneWidget);
+    expect(
+        tester
+            .widget<TextField>(
+              find.byKey(const ValueKey('key-log-search-field')),
+            )
+            .focusNode
+            ?.hasFocus,
+        isTrue);
+    await tester.enterText(
+      find.byKey(const ValueKey('key-log-search-field')),
+      'Room 601',
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('1 entries'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('key-log-search-field')),
+      '',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overview'));
+    await tester.pumpAndSettle();
+    tester.view.physicalSize = const Size(1440, 1000);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<NavigationRail>(find.byType(NavigationRail)).extended,
+      isTrue,
+    );
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byType(NavigationRail), findsNothing);
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    tester.view.physicalSize = const Size(1280, 1000);
+    await tester.pumpAndSettle();
+
+    final shiftDropdown = find.byKey(const ValueKey('dashboard:duty-shift'));
+    final otherShift = activeShift == 'Morning (08:00 - 17:00)'
+        ? 'Afternoon (15:00 - 00:00)'
+        : 'Morning (08:00 - 17:00)';
+    await tester.ensureVisible(shiftDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(shiftDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(otherShift).last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownButton<String>>(shiftDropdown).value,
+      otherShift,
+    );
+    expect(assignedShift, otherShift);
+    expect(
+      requests.any(
+        (request) =>
+            request.method == 'PUT' &&
+            request.url.path == '/staff/shift-assignment' &&
+            jsonDecode(request.body)['shift_period'] == otherShift,
+      ),
+      isTrue,
+    );
+
+    await tester.tap(shiftDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(activeShift).last);
+    await tester.pumpAndSettle();
+    shiftEndpointMissing = true;
+    await tester.tap(shiftDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(otherShift).last);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<DropdownButton<String>>(shiftDropdown).value,
+      otherShift,
+    );
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences.getString(
+        'duty_shift_2_${DateFormat('yyyy-MM-dd').format(DateTime.now())}',
+      ),
+      otherShift,
+    );
+    expect(find.textContaining('404'), findsNothing);
+    await tester.tap(shiftDropdown);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(activeShift).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('View staff roster'));
+    await tester.pumpAndSettle();
+    expect(find.text('Staff Roster'), findsOneWidget);
+    expect(find.text('Jonayed'), findsWidgets);
+    expect(find.byType(Switch), findsNothing);
+    expect(find.byTooltip('Edit staff member'), findsNothing);
+    expect(find.byTooltip('Remove staff member'), findsNothing);
+    expect(find.byKey(const ValueKey('roster:add-name')), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Close'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
+    await tester.dragFrom(const Offset(200, 500), const Offset(0, -300));
+    await tester.pumpAndSettle();
+    final correctButton = find.byTooltip('Correct log (audited)');
+    await tester.ensureVisible(correctButton);
+    await tester.tap(correctButton);
+    await tester.pumpAndSettle();
+    final roomField = find.byWidgetPredicate(
+      (widget) =>
+          widget is TextField &&
+          widget.decoration?.labelText == 'Room / Access',
+    );
+    await tester.ensureVisible(roomField);
+    await tester.enterText(roomField, 'Room 602');
+    await tester.tap(find.text('Save Correction'));
+    await tester.pumpAndSettle();
+    expect(logs.single['room_no'], 'Room 602');
+    expect(
+      requests.any(
+        (request) =>
+            request.method == 'PUT' &&
+            request.url.path == '/logs/61/correction',
+      ),
+      isTrue,
+    );
+
+    final deleteButton = find.byTooltip('Delete log (audited)');
+    await tester.ensureVisible(deleteButton);
+    await tester.tap(deleteButton);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(logs, isEmpty);
+    expect(find.text('Room 602'), findsNothing);
+    expect(
+      requests.any(
+        (request) =>
+            request.method == 'DELETE' && request.url.path == '/logs/61',
+      ),
+      isTrue,
+    );
   });
 
   testWidgets('responsive login shows scrollable privacy and terms dialogs',
@@ -593,6 +1167,299 @@ void main() {
       tester.widget<EditableText>(passwordInput).obscureText,
       isFalse,
     );
+    final usernameInput = find.descendant(
+      of: _field('Username'),
+      matching: find.byType(EditableText),
+    );
+    expect(
+      tester.widget<EditableText>(usernameInput).style.color,
+      const Color(0xFF0D1D3A),
+    );
+    final usernameDecorator = tester.widget<InputDecorator>(
+      find.descendant(
+        of: _field('Username'),
+        matching: find.byType(InputDecorator),
+      ),
+    );
+    expect(
+      usernameDecorator.decoration.labelStyle?.color,
+      const Color(0xFF475569),
+    );
+    expect(
+      usernameDecorator.decoration.hintStyle?.color,
+      const Color(0xFF526174),
+    );
+    expect(
+      usernameDecorator.decoration.errorStyle?.color,
+      const Color(0xFF9D1C33),
+    );
+    final createAccount = tester.widget<TextButton>(
+      find.widgetWithText(TextButton, 'New staff member? Create account'),
+    );
+    expect(
+      createAccount.style?.foregroundColor?.resolve({}),
+      const Color(0xFF7A1426),
+    );
+  });
+
+  testWidgets('desktop login footer keeps brand left and links right',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final service = ApiService(
+      client: MockClient((_) async => http.Response('Not found', 404)),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+
+    final brand = find.byKey(const ValueKey('login-footer-brand'));
+    final links = find.byKey(const ValueKey('login-footer-links'));
+    final brandRect = tester.getRect(brand);
+    final linksRect = tester.getRect(links);
+    expect(brandRect.left, closeTo(48, 1));
+    expect(linksRect.left, greaterThan(brandRect.right));
+    expect(linksRect.right, closeTo(1440 - 48, 1));
+
+    final footerRow = tester.widget<Row>(
+      find.ancestor(of: brand, matching: find.byType(Row)).first,
+    );
+    expect(footerRow.mainAxisAlignment, MainAxisAlignment.spaceBetween);
+    expect(find.text('Privacy Policy'), findsOneWidget);
+    expect(find.text('Terms & Conditions'), findsOneWidget);
+    expect(find.text('Powered by R & L Studio'), findsOneWidget);
+  });
+
+  testWidgets('login shows backend warm-up status without blocking the form',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final healthResponse = Completer<http.Response>();
+    final service = ApiService(
+      client: MockClient((request) async {
+        expect(request.method, 'GET');
+        expect(request.url.path, '/health');
+        return healthResponse.future;
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pump();
+    expect(find.text('Connecting to sign-in service…'), findsOneWidget);
+    expect(
+      tester
+          .widget<Text>(find.text('Connecting to sign-in service…'))
+          .style
+          ?.color,
+      const Color(0xFF475569),
+    );
+    expect(find.byKey(const ValueKey('auth:Username')), findsOneWidget);
+    expect(find.byKey(const ValueKey('auth:Password')), findsOneWidget);
+
+    healthResponse.complete(http.Response('Service starting', 503));
+    await tester.pumpAndSettle();
+    expect(find.text('Connecting to sign-in service…'), findsNothing);
+    expect(
+      find.text('Service may be starting. Sign-in retries automatically.'),
+      findsOneWidget,
+    );
+    expect(
+      tester
+          .widget<Text>(
+            find.text(
+                'Service may be starting. Sign-in retries automatically.'),
+          )
+          .style
+          ?.color,
+      const Color(0xFF475569),
+    );
+  });
+
+  testWidgets('remember username stores no password', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final service = ApiService(
+      client: MockClient((request) async {
+        expect(request.url.path, '/auth/login');
+        return http.Response(jsonEncode(_sessionJson(role: 'reception')), 200);
+      }),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthScreen(
+          apiService: service,
+          onAuthenticated: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(_field('Username'), 'frontdesk');
+    await tester.enterText(_field('Password'), 'shift-password');
+    final passwordInput = find.descendant(
+      of: _field('Password'),
+      matching: find.byType(EditableText),
+    );
+    expect(tester.widget<EditableText>(passwordInput).obscureText, isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('auth:remember-username')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Login'));
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool('remember_username'), isTrue);
+    expect(preferences.getString('remembered_username'), 'frontdesk');
+    expect(
+      preferences.getKeys().where(
+            (key) => key.toLowerCase().contains('password'),
+          ),
+      isEmpty,
+    );
+  });
+
+  testWidgets('disabling remember username clears the saved username',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({
+      'remember_username': true,
+      'remembered_username': 'frontdesk',
+    });
+    final service = ApiService(
+        client: MockClient((_) async => http.Response('Not found', 404)));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AuthScreen(
+          apiService: service,
+          onAuthenticated: (_) async {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('frontdesk'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('auth:remember-username')));
+    await tester.pumpAndSettle();
+
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getBool('remember_username'), isFalse);
+    expect(preferences.getString('remembered_username'), isNull);
+  });
+
+  testWidgets('idle authenticated session logs out after ten minutes',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'auth_access_token': 'admin-session',
+    });
+    final service = ApiService(
+      client: MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/auth/me') {
+          return http.Response(jsonEncode(_userJson(role: 'admin')), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          return http.Response('[]', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        if (request.method == 'POST' && request.url.path == '/auth/logout') {
+          return http.Response('{"message":"logged out"}', 200);
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    expect(find.text('Admin'), findsOneWidget);
+
+    await tester.pump(const Duration(minutes: 9));
+    await tester.tap(find.byTooltip('Light theme'));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Text>(find.text('Operations overview')).style?.color,
+      RamadaColors.charcoalDark,
+    );
+    expect(
+      tester
+          .widget<Text>(
+              find.text('Front desk key inventory and shift activity'))
+          .style
+          ?.color,
+      const Color(0xFF526174),
+    );
+    final totalKeyMetric = find.descendant(
+      of: find.byKey(const ValueKey('inventory-metric-Total Keys')),
+      matching: find.text('70'),
+    );
+    expect(
+      tester.widget<Text>(totalKeyMetric).style?.color,
+      const Color(0xFF1F2937),
+    );
+    expect(find.byKey(const ValueKey('inventory-distribution-donut')),
+        findsOneWidget);
+    await tester.tap(find.text('Key log'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.byType(DataTable))).brightness,
+      Brightness.light,
+    );
+    expect(
+      tester.widget<Text>(find.text('Key Operations')).style?.color,
+      RamadaColors.charcoalDark,
+    );
+    final lightTheme = Theme.of(tester.element(find.byType(DataTable)));
+    expect(
+      lightTheme.dataTableTheme.headingTextStyle?.color,
+      RamadaColors.burgundyDark,
+    );
+    expect(
+      lightTheme.dataTableTheme.dataTextStyle?.color,
+      const Color(0xFF1F2937),
+    );
+    expect(
+      lightTheme.textTheme.headlineSmall?.color,
+      const Color(0xFF1F2937),
+    );
+    final searchField = tester.widget<TextField>(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            widget.decoration?.hintText == 'Search room, guest or staff',
+      ),
+    );
+    expect(searchField.decoration?.hintStyle?.color, const Color(0xFF64748B));
+    await tester.pump(const Duration(minutes: 9, seconds: 59));
+    await tester.pump();
+    expect(find.text('Admin'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    expect(
+        find.text(
+            'Signed out after 10 minutes of inactivity. Please sign in again.'),
+        findsOneWidget);
+    final preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString('auth_access_token'), isNull);
   });
 
   testWidgets('startup shows branded progress while restoring session',
@@ -619,6 +1486,10 @@ void main() {
         }
         if (request.method == 'GET' && request.url.path == '/logs') {
           return http.Response('[]', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          return http.Response('{"report":null}', 200);
         }
         if (request.method == 'POST' &&
             request.url.path == '/logs/carry-forward') {
@@ -671,9 +1542,10 @@ String _activeRosterJson() => jsonEncode([
 
 String _currentShift() {
   final hour = DateTime.now().hour;
-  if (hour < 7 || hour >= 23) return 'Night (23:00 - 07:00)';
-  if (hour < 15) return 'Morning (07:00 - 15:00)';
-  return 'Afternoon (15:00 - 23:00)';
+  if (hour < 9) return 'Night (00:00 - 09:00)';
+  if (hour < 15) return 'Morning (08:00 - 17:00)';
+  if (hour < 18) return 'Afternoon (15:00 - 00:00)';
+  return 'Swing/Evening (18:00 - 03:00)';
 }
 
 void _disableAnimationsForTest(WidgetTester tester) {

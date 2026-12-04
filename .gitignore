@@ -16,3 +16,4 @@
 local.properties
 .env
 debug.keystore
+/hotel_backend/hotel_keys.db

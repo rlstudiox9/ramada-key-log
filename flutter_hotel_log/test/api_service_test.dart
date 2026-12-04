@@ -10,6 +10,135 @@ import 'package:ramada_key_log/services/api_service.dart';
 
 void main() {
   group('ApiService', () {
+    test('uses the live Render backend by default', () async {
+      late http.Request capturedRequest;
+      final service = ApiService(
+        client: MockClient((request) async {
+          capturedRequest = request;
+          return http.Response(
+            '{"access_token":"session","user":{"id":1,"username":"staff","display_name":"Staff","role":"reception"}}',
+            200,
+          );
+        }),
+      );
+
+      await service.login(username: 'staff', password: 'password');
+
+      expect(capturedRequest.url.origin, 'https://ramadakeys.onrender.com');
+      expect(capturedRequest.url.path, '/auth/login');
+    });
+
+    test('wakes the backend with a public health request', () async {
+      late http.Request capturedRequest;
+      final service = ApiService(
+        client: MockClient((request) async {
+          capturedRequest = request;
+          return http.Response('{"status":"ok"}', 200);
+        }),
+      );
+
+      expect(await service.wakeBackend(), isTrue);
+      expect(capturedRequest.method, 'GET');
+      expect(capturedRequest.url.path, '/health');
+      expect(capturedRequest.headers.containsKey('authorization'), isFalse);
+    });
+
+    test('retries transient login failures for Admin and Reception', () async {
+      for (final role in ['admin', 'reception']) {
+        var attempts = 0;
+        final service = ApiService(
+          client: MockClient((request) async {
+            attempts++;
+            if (attempts == 1) throw TimeoutException('cold start');
+            return http.Response(
+              jsonEncode({
+                'access_token': '$role-session',
+                'user': {
+                  'id': role == 'admin' ? 1 : 2,
+                  'username': role,
+                  'display_name': role,
+                  'role': role,
+                },
+              }),
+              200,
+            );
+          }),
+        );
+
+        final session = await service.login(
+          username: role,
+          password: 'valid-password',
+        );
+
+        expect(session.user.role, role);
+        expect(attempts, 2);
+      }
+    });
+
+    test('retries transient gateway responses during login', () async {
+      var attempts = 0;
+      final service = ApiService(
+        client: MockClient((_) async {
+          attempts++;
+          if (attempts == 1) {
+            return http.Response('Service waking up', 503);
+          }
+          return http.Response(
+            '{"access_token":"reception-session","user":{"id":2,"username":"staff","display_name":"Staff","role":"reception"}}',
+            200,
+          );
+        }),
+      );
+
+      final session = await service.login(
+        username: 'staff',
+        password: 'valid-password',
+      );
+
+      expect(session.user.role, 'reception');
+      expect(attempts, 2);
+    });
+
+    test('retries transient failures while loading key logs', () async {
+      var attempts = 0;
+      late http.Request capturedRequest;
+      final service = ApiService(
+        baseUri: Uri.parse('https://api.example.test'),
+        client: MockClient((request) async {
+          capturedRequest = request;
+          attempts++;
+          if (attempts == 1) {
+            return http.Response('Service waking up', 503);
+          }
+          return http.Response('[]', 200);
+        }),
+      )..accessToken = 'session-token';
+
+      expect(await service.getLogs(), isEmpty);
+      expect(attempts, 2);
+      expect(capturedRequest.url.path, '/logs');
+      expect(capturedRequest.headers['authorization'], 'Bearer session-token');
+    });
+
+    test('does not retry rejected credentials', () async {
+      var attempts = 0;
+      final service = ApiService(
+        client: MockClient((_) async {
+          attempts++;
+          return http.Response(
+            '{"detail":"Incorrect username or password"}',
+            401,
+          );
+        }),
+      );
+
+      await expectLater(
+        service.login(username: 'staff', password: 'wrong-password'),
+        throwsA(isA<ApiException>()),
+      );
+      expect(attempts, 1);
+    });
+
     test('loads and manages authenticated dynamic staff roster', () async {
       final requests = <http.Request>[];
       final service = ApiService(
@@ -80,6 +209,67 @@ void main() {
       expect(requests.last.method, 'DELETE');
     });
 
+    test('loads and saves the authenticated staff shift assignment', () async {
+      final requests = <http.Request>[];
+      final service = ApiService(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response(
+            '{"shift_date":"2026-10-28","shift_period":"Night (00:00 - 09:00)"}',
+            200,
+          );
+        }),
+      );
+
+      final assignment = await service.getStaffShiftAssignment(
+        shiftDate: '2026-10-28',
+        token: 'staff-token',
+      );
+      await service.setStaffShiftAssignment(
+        shiftDate: '2026-10-28',
+        shiftPeriod: 'Night (00:00 - 09:00)',
+        token: 'staff-token',
+      );
+
+      expect(assignment, 'Night (00:00 - 09:00)');
+      expect(requests[0].method, 'GET');
+      expect(requests[0].url.path, '/staff/shift-assignment');
+      expect(requests[0].url.queryParameters, {'shift_date': '2026-10-28'});
+      expect(requests[0].headers['authorization'], 'Bearer staff-token');
+      expect(requests[1].method, 'PUT');
+      expect(requests[1].url.path, '/staff/shift-assignment');
+      expect(requests[1].headers['authorization'], 'Bearer staff-token');
+      expect(
+        jsonDecode(requests[1].body),
+        {
+          'shift_date': '2026-10-28',
+          'shift_period': 'Night (00:00 - 09:00)',
+        },
+      );
+    });
+
+    test('treats a missing shift endpoint as a local fallback', () async {
+      final service = ApiService(
+        client: MockClient((request) async => http.Response('Not found', 404)),
+      );
+
+      expect(
+        await service.getStaffShiftAssignment(
+          shiftDate: '2026-10-28',
+          token: 'staff-token',
+        ),
+        isNull,
+      );
+      expect(
+        await service.setStaffShiftAssignment(
+          shiftDate: '2026-10-28',
+          shiftPeriod: 'Night (00:00 - 09:00)',
+          token: 'staff-token',
+        ),
+        isFalse,
+      );
+    });
+
     test('requests idempotent shift carry-forward with authenticated data',
         () async {
       late http.Request capturedRequest;
@@ -92,7 +282,7 @@ void main() {
 
       final carriedCount = await service.carryForwardLogs(
         shiftDate: '2026-10-28',
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
         issuedDateTime: '28-Oct-2026 07:00 AM',
         staffName: 'Rehan Ahmed',
         token: 'session-token',
@@ -106,11 +296,96 @@ void main() {
         jsonDecode(capturedRequest.body),
         {
           'shift_date': '2026-10-28',
-          'shift_period': 'Morning (07:00 - 15:00)',
+          'shift_period': 'Morning (08:00 - 17:00)',
           'issued_date': '28-Oct-2026 07:00 AM',
           'staff_name': 'Rehan Ahmed',
         },
       );
+    });
+
+    test('loads the latest authenticated scheduled daily report', () async {
+      late http.Request capturedRequest;
+      final service = ApiService(
+        client: MockClient((request) async {
+          capturedRequest = request;
+          return http.Response(
+            jsonEncode({
+              'report': {
+                'report_date': '2026-10-27',
+                'generated_at': '2026-10-28T00:00:00+03:00',
+                'csv_content': 'Shift Date,Room\r\n2026-10-27,Room 101\r\n',
+              },
+            }),
+            200,
+          );
+        }),
+      )..accessToken = 'session-token';
+
+      final report = await service.getLatestDailyReport();
+
+      expect(report?.reportDate, '2026-10-27');
+      expect(report?.csvContent, contains('Room 101'));
+      expect(capturedRequest.url.path, '/reports/daily/latest');
+      expect(capturedRequest.headers['authorization'], isNotEmpty);
+    });
+
+    test('treats a missing daily report endpoint as no report available',
+        () async {
+      late http.Request capturedRequest;
+      final service = ApiService(
+        client: MockClient((request) async {
+          capturedRequest = request;
+          return http.Response('{"detail":"Not Found"}', 404);
+        }),
+        baseUri: Uri.parse('https://hotel.example'),
+      )..accessToken = 'session-token';
+
+      expect(await service.getLatestDailyReport(), isNull);
+      expect(capturedRequest.url.toString(),
+          'https://hotel.example/reports/daily/latest');
+      expect(capturedRequest.headers['authorization'], isNotEmpty);
+    });
+
+    test('staff correction and delete use audited log endpoints', () async {
+      final requests = <http.Request>[];
+      final service = ApiService(
+        client: MockClient((request) async {
+          requests.add(request);
+          return http.Response('{"message":"ok"}', 200);
+        }),
+      )..accessToken = 'staff-session';
+      final item = KeyIssuanceItem(
+        id: '18',
+        sNo: 1,
+        shiftDate: '2026-10-28',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
+        issuedDateTime: '28-Oct-2026 08:00 AM',
+        issuingStaff: 'Jonayed',
+        roomOrAccess: 'Room 405',
+        guestOrHolderName: 'Guest A',
+        qtyIssued: 2,
+        remarks: 'Corrected',
+      );
+
+      await service.correctLog(item, accessToken: 'staff-session');
+      await service.deleteLog('18', accessToken: 'staff-session');
+
+      expect(requests[0].method, 'PUT');
+      expect(requests[0].url.path, '/logs/18/correction');
+      expect(requests[0].headers['authorization'], 'Bearer staff-session');
+      expect(
+        jsonDecode(requests[0].body),
+        {
+          'staff_name': 'Jonayed',
+          'room_no': 'Room 405',
+          'guest_or_holder_name': 'Guest A',
+          'qty_issue': 2,
+          'remarks': 'Corrected',
+        },
+      );
+      expect(requests[1].method, 'DELETE');
+      expect(requests[1].url.path, '/logs/18');
+      expect(requests[1].headers['authorization'], 'Bearer staff-session');
     });
 
     test('handles sign-up, login, restored sessions and password requests',
@@ -244,6 +519,7 @@ void main() {
       final stored = <String, dynamic>{
         'id': 42,
         'issued_date': '27-Oct-2026 08:15 AM',
+        'check_out_date': '2026-10-30',
         'staff_name': 'Front Desk',
         'room_no': 'Room 405',
         'qty_issue': 2,
@@ -254,7 +530,7 @@ void main() {
         'remarks': 'Arrival',
         'guest_or_holder_name': 'Guest One',
         'shift_date': '2026-10-27',
-        'shift_period': 'Morning (07:00 - 15:00)',
+        'shift_period': 'Morning (08:00 - 17:00)',
         'category': 'Guest Key Card',
         'is_missing': false,
         'missing_qty': 0,
@@ -296,8 +572,9 @@ void main() {
         id: '42',
         sNo: 1,
         shiftDate: '2026-10-27',
-        shiftPeriod: 'Morning (07:00 - 15:00)',
+        shiftPeriod: 'Morning (08:00 - 17:00)',
         issuedDateTime: '27-Oct-2026 08:15 AM',
+        checkOutDate: '2026-10-30',
         issuingStaff: 'Front Desk',
         roomOrAccess: 'Room 405',
         guestOrHolderName: 'Guest One',
@@ -308,6 +585,7 @@ void main() {
       final created = await service.createLog(item);
       expect(created.id, '42');
       expect(created.guestOrHolderName, 'Guest One');
+      expect(created.checkOutDate, '2026-10-30');
       expect(created.shiftDate, '2026-10-27');
 
       final logs = await service.getLogs();
@@ -334,6 +612,7 @@ void main() {
           jsonDecode(createRequest.body) as Map<String, dynamic>;
       expect(createPayload['room_no'], 'Room 405');
       expect(createPayload['qty_issue'], 2);
+      expect(createPayload['check_out_date'], '2026-10-30');
 
       final updateRequest = requests.firstWhere(
         (request) => request.method == 'PUT' && request.url.path == '/logs/42',
