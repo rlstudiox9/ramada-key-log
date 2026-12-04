@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'models/admin_access.dart';
 import 'models/auth_session.dart';
 import 'models/key_issuance.dart';
 import 'models/staff_roster_member.dart';
@@ -1238,13 +1239,13 @@ class _AuthScreenState extends State<AuthScreen> {
             children: [
               _roleBadge(
                 Icons.room_service_outlined,
-                'Reception / Front Desk',
-                'Manage guest access &\nfront desk operations',
+                'Key operations',
+                'Issue, return and hand over\nhotel keys',
               ),
               _roleBadge(
                 Icons.verified_user_outlined,
-                'Admin Controls',
-                'Access management &\ncorrections',
+                'Administration',
+                'Manage access, settings\nand audit activity',
               ),
             ],
           ),
@@ -1777,6 +1778,12 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
 
   List<KeyIssuanceItem> issuances = [];
   List<StaffRosterMember> staffRoster = [];
+  List<AdminUserAccount> _adminUsers = [];
+  List<AdminShiftAssignment> _adminShiftAssignments = [];
+  List<LogAuditEntry> _adminAuditEntries = [];
+  bool _isLoadingAdminConsole = false;
+  String? _adminConsoleError;
+  String _adminShiftDate = DateFormat('yyyy-MM-dd').format(DateTime.now());
 
   @override
   void initState() {
@@ -1878,7 +1885,8 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
       final preferences = await SharedPreferences.getInstance();
       dutyStaffName = preferences.getString('duty_staff_name') ?? dutyStaffName;
     } catch (error, stackTrace) {
-      debugPrint('Failed to load local dashboard preferences: $error\n$stackTrace');
+      debugPrint(
+          'Failed to load local dashboard preferences: $error\n$stackTrace');
     }
 
     var logsLoaded = false;
@@ -1944,7 +1952,11 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
   }
 
   Future<void> _downloadLatestDailyReport() async {
-    if (_isLoading || _isDownloadingDailyReport) return;
+    if (!widget.session.user.isAdmin ||
+        _isLoading ||
+        _isDownloadingDailyReport) {
+      return;
+    }
     setState(() {
       _isDownloadingDailyReport = true;
       _dailyReportError = null;
@@ -2103,6 +2115,8 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
         debugPrint(
           'Duty shift endpoint is unavailable; using the device-local selection.',
         );
+      } else {
+        await _refreshLogs();
       }
     } catch (error, stackTrace) {
       debugPrint('Failed to save selected duty shift: $error\n$stackTrace');
@@ -2136,6 +2150,125 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
     } catch (error, stackTrace) {
       _reportApiError(error, stackTrace);
     }
+  }
+
+  Future<void> _loadAdminConsole() async {
+    if (!widget.session.user.isAdmin || _isLoadingAdminConsole) return;
+    setState(() {
+      _isLoadingAdminConsole = true;
+      _adminConsoleError = null;
+    });
+    try {
+      final users = await widget.apiService.getAdminUsers(
+        token: widget.session.accessToken,
+      );
+      final assignments = await widget.apiService.getAdminShiftAssignments(
+        shiftDate: _adminShiftDate,
+        token: widget.session.accessToken,
+      );
+      final auditEntries = await widget.apiService.getAdminLogAudit(
+        token: widget.session.accessToken,
+      );
+      if (!mounted) return;
+      setState(() {
+        _adminUsers = users;
+        _adminShiftAssignments = assignments;
+        _adminAuditEntries = auditEntries;
+      });
+    } catch (error, stackTrace) {
+      debugPrint('Failed to load Admin console: $error\n$stackTrace');
+      if (mounted) {
+        setState(
+            () => _adminConsoleError = 'Admin tools could not load: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _isLoadingAdminConsole = false);
+    }
+  }
+
+  Future<void> _reloadAdminShiftAssignments() async {
+    try {
+      final assignments = await widget.apiService.getAdminShiftAssignments(
+        shiftDate: _adminShiftDate,
+        token: widget.session.accessToken,
+      );
+      if (mounted) setState(() => _adminShiftAssignments = assignments);
+    } catch (error, stackTrace) {
+      debugPrint('Failed to load Admin shift assignments: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Shift assignments could not load: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _updateAdminUser(
+    AdminUserAccount user, {
+    String? role,
+    bool? isActive,
+  }) async {
+    try {
+      final updated = await widget.apiService.updateAdminUser(
+        userId: user.id,
+        role: role ?? user.role,
+        isActive: isActive ?? user.isActive,
+        token: widget.session.accessToken,
+      );
+      if (!mounted) return;
+      setState(() {
+        _adminUsers = [
+          for (final account in _adminUsers)
+            if (account.id == updated.id) updated else account,
+        ];
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('${updated.displayName} access updated.')),
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Failed to update user access: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('User access could not be updated: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _assignStaffShift(
+    AdminShiftAssignment assignment,
+    String shiftPeriod,
+  ) async {
+    try {
+      await widget.apiService.setAdminStaffShiftAssignment(
+        userId: assignment.userId,
+        shiftDate: _adminShiftDate,
+        shiftPeriod: shiftPeriod,
+        token: widget.session.accessToken,
+      );
+      await _reloadAdminShiftAssignments();
+    } catch (error, stackTrace) {
+      debugPrint('Failed to set staff shift assignment: $error\n$stackTrace');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+              content: Text('Shift assignment could not be saved: $error')),
+        );
+      }
+    }
+  }
+
+  Future<void> _selectAdminShiftDate() async {
+    final initialDate = DateTime.tryParse(_adminShiftDate) ?? DateTime.now();
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: initialDate,
+      firstDate: DateTime(2020),
+      lastDate: DateTime(2100),
+    );
+    if (selected == null || !mounted) return;
+    setState(() => _adminShiftDate = DateFormat('yyyy-MM-dd').format(selected));
+    await _reloadAdminShiftAssignments();
   }
 
   void _reportApiError(Object error, StackTrace stackTrace) {
@@ -2632,10 +2765,13 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
   }
 
   void _navigateToDashboardSection(int section) {
+    if (!widget.session.user.isAdmin && section > 1) return;
+    if (section > (widget.session.user.isAdmin ? 3 : 1)) return;
     if (_dashboardScrollController.hasClients) {
       _dashboardScrollController.jumpTo(0);
     }
     setState(() => _selectedDashboardSection = section);
+    if (section == 3) unawaited(_loadAdminConsole());
   }
 
   Widget _buildOperationsRail({required bool extended}) => Container(
@@ -2774,22 +2910,29 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                     color: RamadaColors.charcoalMuted,
                     fontSize: 11,
                   ),
-                  destinations: const [
+                  destinations: [
                     NavigationRailDestination(
                       icon: Icon(Icons.space_dashboard_outlined),
                       selectedIcon: Icon(Icons.space_dashboard_rounded),
-                      label: Text('Overview'),
+                      label: const Text('Overview'),
                     ),
                     NavigationRailDestination(
                       icon: Icon(Icons.vpn_key_outlined),
                       selectedIcon: Icon(Icons.vpn_key_rounded),
-                      label: Text('Key log'),
+                      label: const Text('Key log'),
                     ),
-                    NavigationRailDestination(
-                      icon: Icon(Icons.analytics_outlined),
-                      selectedIcon: Icon(Icons.analytics_rounded),
-                      label: Text('Reports'),
-                    ),
+                    if (widget.session.user.isAdmin) ...[
+                      const NavigationRailDestination(
+                        icon: Icon(Icons.analytics_outlined),
+                        selectedIcon: Icon(Icons.analytics_rounded),
+                        label: Text('Reports'),
+                      ),
+                      const NavigationRailDestination(
+                        icon: Icon(Icons.admin_panel_settings_outlined),
+                        selectedIcon: Icon(Icons.admin_panel_settings),
+                        label: Text('Admin tools'),
+                      ),
+                    ],
                   ],
                 ),
               ),
@@ -3304,6 +3447,7 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                                 switch (_selectedDashboardSection) {
                                   1 => 'Key Operations',
                                   2 => 'Reports & Analytics',
+                                  3 => 'Admin Console',
                                   _ => 'Operations overview',
                                 },
                                 style: TextStyle(
@@ -3324,8 +3468,9 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                                     'Search, issue and return guest key cards',
                                   2 =>
                                     'Historical activity and shift automation',
-                                  _ =>
-                                    'Front desk key inventory and shift activity',
+                                  3 =>
+                                    'Manage access, staff, settings and audits',
+                                  _ => 'Hotel key inventory and shift activity',
                                 },
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -3677,6 +3822,9 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                     const SizedBox(height: 16),
                     _buildReportsAnalytics(isDark),
                   ],
+                  if (_selectedDashboardSection == 3 &&
+                      widget.session.user.isAdmin)
+                    _buildAdminConsole(isDark),
                 ],
               ),
             ),
@@ -3694,22 +3842,29 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
               indicatorColor: RamadaColors.burgundy.withValues(alpha: 0.35),
               selectedIndex: _selectedDashboardSection,
               onDestinationSelected: _navigateToDashboardSection,
-              destinations: const [
-                NavigationDestination(
+              destinations: [
+                const NavigationDestination(
                   icon: Icon(Icons.space_dashboard_outlined),
                   selectedIcon: Icon(Icons.space_dashboard_rounded),
                   label: 'Overview',
                 ),
-                NavigationDestination(
+                const NavigationDestination(
                   icon: Icon(Icons.vpn_key_outlined),
                   selectedIcon: Icon(Icons.vpn_key_rounded),
                   label: 'Key log',
                 ),
-                NavigationDestination(
-                  icon: Icon(Icons.analytics_outlined),
-                  selectedIcon: Icon(Icons.analytics_rounded),
-                  label: 'Reports',
-                ),
+                if (widget.session.user.isAdmin) ...[
+                  const NavigationDestination(
+                    icon: Icon(Icons.analytics_outlined),
+                    selectedIcon: Icon(Icons.analytics_rounded),
+                    label: 'Reports',
+                  ),
+                  const NavigationDestination(
+                    icon: Icon(Icons.admin_panel_settings_outlined),
+                    selectedIcon: Icon(Icons.admin_panel_settings),
+                    label: 'Admin tools',
+                  ),
+                ],
               ],
             ),
         ],
@@ -4025,6 +4180,266 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                 ),
               ),
             ],
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAdminConsole(bool isDark) {
+    final borderColor =
+        isDark ? RamadaColors.charcoalBorder : const Color(0xFFD1D9E3);
+    final secondaryTextColor =
+        isDark ? RamadaColors.charcoalMuted : const Color(0xFF475569);
+    final shifts = this.shifts.where((shift) => shift != 'All Shifts');
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_isLoadingAdminConsole) const LinearProgressIndicator(),
+        if (_adminConsoleError != null)
+          MaterialBanner(
+            content: Text(_adminConsoleError!),
+            leading: const Icon(Icons.warning_amber),
+            actions: [
+              TextButton(
+                onPressed: _isLoadingAdminConsole
+                    ? null
+                    : () => unawaited(_loadAdminConsole()),
+                child: const Text('Retry'),
+              ),
+            ],
+          ),
+        const SizedBox(height: 8),
+        Text(
+          'User and role management',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          'New signups start with Reception access. Role or account-status changes revoke active sessions.',
+          style: TextStyle(color: secondaryTextColor, fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        if (_adminUsers.isEmpty && !_isLoadingAdminConsole)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No user accounts found.'),
+            ),
+          )
+        else
+          ..._adminUsers.map(
+            (account) => Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(account.displayName),
+                      subtitle: Text('@${account.username}'),
+                      trailing: Text(
+                        account.isActive ? 'Active' : 'Inactive',
+                        style: TextStyle(
+                          color: account.isActive
+                              ? RamadaColors.successText
+                              : RamadaColors.dangerText,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    Wrap(
+                      spacing: 16,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        DropdownButton<String>(
+                          value: account.role,
+                          items: const [
+                            DropdownMenuItem(
+                              value: 'reception',
+                              child: Text('Reception / Front Desk'),
+                            ),
+                            DropdownMenuItem(
+                              value: 'admin',
+                              child: Text('Admin'),
+                            ),
+                          ],
+                          onChanged: _isLoadingAdminConsole
+                              ? null
+                              : (role) {
+                                  if (role != null && role != account.role) {
+                                    unawaited(
+                                      _updateAdminUser(account, role: role),
+                                    );
+                                  }
+                                },
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Switch.adaptive(
+                              value: account.isActive,
+                              onChanged: _isLoadingAdminConsole
+                                  ? null
+                                  : (isActive) => unawaited(
+                                        _updateAdminUser(
+                                          account,
+                                          isActive: isActive,
+                                        ),
+                                      ),
+                            ),
+                            const Text('Account active'),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(height: 18),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Staff shift assignments',
+                style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+            ),
+            TextButton.icon(
+              onPressed: _selectAdminShiftDate,
+              icon: const Icon(Icons.calendar_today_outlined, size: 16),
+              label: Text(
+                DateFormat('d MMM yyyy')
+                    .format(DateTime.parse(_adminShiftDate)),
+              ),
+            ),
+          ],
+        ),
+        Text(
+          'Assign active Reception accounts to a shift for the selected date.',
+          style: TextStyle(color: secondaryTextColor, fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        if (_adminShiftAssignments.isEmpty && !_isLoadingAdminConsole)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No active Reception accounts to assign.'),
+            ),
+          )
+        else
+          ..._adminShiftAssignments.map(
+            (assignment) => Card(
+              margin: const EdgeInsets.only(bottom: 8),
+              child: ListTile(
+                title: Text(assignment.displayName),
+                subtitle: Text('@${assignment.username}'),
+                trailing: DropdownButton<String>(
+                  value: assignment.shiftPeriod,
+                  hint: const Text('Not assigned'),
+                  items: [
+                    for (final shift in shifts)
+                      DropdownMenuItem(value: shift, child: Text(shift)),
+                  ],
+                  onChanged: (shift) {
+                    if (shift != null && shift != assignment.shiftPeriod) {
+                      unawaited(_assignStaffShift(assignment, shift));
+                    }
+                  },
+                ),
+              ),
+            ),
+          ),
+        const SizedBox(height: 18),
+        Text(
+          'System settings',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+        ),
+        const SizedBox(height: 10),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  onPressed: _openInventoryLimitDialog,
+                  icon: const Icon(Icons.key_rounded),
+                  label: const Text('Key inventory'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: _openManageStaffRoster,
+                  icon: const Icon(Icons.groups_outlined),
+                  label: const Text('Staff roster'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'Recent audit activity',
+          style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+        ),
+        const SizedBox(height: 10),
+        if (_adminAuditEntries.isEmpty && !_isLoadingAdminConsole)
+          const Card(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('No key log audit records found.'),
+            ),
+          )
+        else
+          ..._adminAuditEntries.take(30).map(
+                (entry) => Card(
+                  margin: const EdgeInsets.only(bottom: 8),
+                  child: ExpansionTile(
+                    title: Text('${entry.action} · Key log #${entry.logId}'),
+                    subtitle: Text(
+                      '${entry.actorUsername} (${entry.actorRole}) · ${entry.createdAt}',
+                    ),
+                    childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+                    children: [
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: SelectableText('Before: ${entry.beforeJson}'),
+                      ),
+                      if (entry.afterJson != null) ...[
+                        const SizedBox(height: 8),
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: SelectableText('After: ${entry.afterJson}'),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+        const SizedBox(height: 18),
+        Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            border: Border.all(color: borderColor),
+            borderRadius: BorderRadius.circular(12),
+          ),
+          child: Text(
+            'Archived records and daily reports are available in Reports & Analytics. Reception accounts only see their current shift.',
+            style: TextStyle(color: secondaryTextColor, fontSize: 12),
           ),
         ),
       ],

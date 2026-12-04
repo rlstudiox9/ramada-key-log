@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:ramada_key_log/models/admin_access.dart';
 import 'package:intl/intl.dart';
 
 import 'network_exception_stub.dart'
@@ -229,6 +230,107 @@ class ApiService {
       body: jsonEncode({'password': password}),
     );
     _checkResponse(response, expectedStatusCode: 200);
+  }
+
+  Future<List<AdminUserAccount>> getAdminUsers({
+    required String token,
+  }) async {
+    final response = await _client.get(
+      _baseUri.resolve('/admin/users'),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    _checkResponse(response, expectedStatusCode: 200);
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Expected admin users to be a list.');
+    }
+    return [
+      for (final item in decoded)
+        AdminUserAccount.fromJson(Map<String, dynamic>.from(item as Map)),
+    ];
+  }
+
+  Future<AdminUserAccount> updateAdminUser({
+    required int userId,
+    required String role,
+    required bool isActive,
+    required String token,
+  }) async {
+    final response = await _client.put(
+      _baseUri.resolve('/admin/users/$userId'),
+      headers: {
+        'content-type': 'application/json',
+        'authorization': 'Bearer $token',
+      },
+      body: jsonEncode({'role': role, 'is_active': isActive}),
+    );
+    _checkResponse(response, expectedStatusCode: 200);
+    return AdminUserAccount.fromJson(
+      Map<String, dynamic>.from(jsonDecode(response.body) as Map),
+    );
+  }
+
+  Future<List<AdminShiftAssignment>> getAdminShiftAssignments({
+    required String shiftDate,
+    required String token,
+  }) async {
+    final response = await _client.get(
+      _baseUri.resolve('/admin/staff-shift-assignments').replace(
+        queryParameters: {'shift_date': shiftDate},
+      ),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    _checkResponse(response, expectedStatusCode: 200);
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException(
+        'Expected admin shift assignments to be a list.',
+      );
+    }
+    return [
+      for (final item in decoded)
+        AdminShiftAssignment.fromJson(
+          Map<String, dynamic>.from(item as Map),
+        ),
+    ];
+  }
+
+  Future<void> setAdminStaffShiftAssignment({
+    required int userId,
+    required String shiftDate,
+    required String shiftPeriod,
+    required String token,
+  }) async {
+    final response = await _client.put(
+      _baseUri.resolve('/admin/staff-shift-assignments/$userId'),
+      headers: {
+        'content-type': 'application/json',
+        'authorization': 'Bearer $token',
+      },
+      body: jsonEncode({
+        'shift_date': shiftDate,
+        'shift_period': shiftPeriod,
+      }),
+    );
+    _checkResponse(response, expectedStatusCode: 200);
+  }
+
+  Future<List<LogAuditEntry>> getAdminLogAudit({
+    required String token,
+  }) async {
+    final response = await _client.get(
+      _baseUri.resolve('/admin/log-audit'),
+      headers: {'authorization': 'Bearer $token'},
+    );
+    _checkResponse(response, expectedStatusCode: 200);
+    final decoded = jsonDecode(response.body);
+    if (decoded is! List) {
+      throw const FormatException('Expected audit entries to be a list.');
+    }
+    return [
+      for (final item in decoded)
+        LogAuditEntry.fromJson(Map<String, dynamic>.from(item as Map)),
+    ];
   }
 
   Future<List<KeyIssuanceItem>> getLogs() async {

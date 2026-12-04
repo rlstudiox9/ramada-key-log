@@ -209,7 +209,9 @@ class CarryForwardTests(unittest.TestCase):
             issued_date="new shift",
             staff_name="New Shift Staff",
         )
-        with patch.object(main, "_request_user", return_value={"id": 1}):
+        with patch.object(
+            main, "_request_user", return_value={"id": 1, "role": "admin"}
+        ):
             return main.carry_forward_logs(item, authorization="Bearer test")
 
     def test_accepts_all_frontend_shift_periods_for_carry_forward(self):
@@ -723,6 +725,9 @@ class StaffShiftAssignmentTests(unittest.TestCase):
             )
             return cursor.lastrowid
 
+    def _today(self):
+        return main._doha_now().date().isoformat()
+
     def test_staff_shift_assignment_is_persisted_per_user_and_date(self):
         staff_id = self._insert_user("frontdesk", "reception")
         other_staff_id = self._insert_user("nightdesk", "reception")
@@ -730,7 +735,7 @@ class StaffShiftAssignmentTests(unittest.TestCase):
             "Bearer staff": {"id": staff_id, "role": "reception"},
             "Bearer other": {"id": other_staff_id, "role": "reception"},
         }
-        shift_date = "2026-10-28"
+        shift_date = self._today()
         with patch.object(
             main, "_request_user", side_effect=lambda authorization: users[authorization]
         ):
@@ -778,11 +783,13 @@ class StaffShiftAssignmentTests(unittest.TestCase):
                 authorization=None,
             )
         self.assertEqual(error.exception.status_code, 401)
-        with patch.object(main, "_request_user", return_value={"id": 1}):
+        with patch.object(
+            main, "_request_user", return_value={"id": 1, "role": "reception"}
+        ):
             with self.assertRaises(main.HTTPException) as invalid_shift:
                 main.set_staff_shift_assignment(
                     main.StaffShiftAssignment(
-                        shift_date="2026-10-28",
+                        shift_date=self._today(),
                         shift_period="All Shifts",
                     ),
                     authorization="Bearer staff",
@@ -802,11 +809,11 @@ class StaffShiftAssignmentTests(unittest.TestCase):
             "_request_user",
             return_value={"id": staff_id, "role": "reception"},
         ):
-            for index, period in enumerate(periods, start=1):
+            for period in periods:
                 with self.subTest(period=period):
                     result = main.set_staff_shift_assignment(
                         main.StaffShiftAssignment(
-                            shift_date=f"2026-10-{index:02}",
+                            shift_date=self._today(),
                             shift_period=period,
                         ),
                         authorization="Bearer staff",
@@ -814,7 +821,7 @@ class StaffShiftAssignmentTests(unittest.TestCase):
                     self.assertEqual(result["shift_period"], period)
             normalized = main.set_staff_shift_assignment(
                 main.StaffShiftAssignment(
-                    shift_date="2026-10-05",
+                    shift_date=self._today(),
                     shift_period="swing",
                 ),
                 authorization="Bearer staff",
@@ -865,7 +872,7 @@ class StaffShiftAssignmentTests(unittest.TestCase):
         ):
             saved = main.set_staff_shift_assignment(
                 main.StaffShiftAssignment(
-                    shift_date="2026-10-29",
+                    shift_date=self._today(),
                     shift_period="Swing/Evening (18:00 - 03:00)",
                 ),
                 authorization="Bearer staff",
@@ -884,7 +891,7 @@ class StaffShiftAssignmentTests(unittest.TestCase):
         token = main._create_auth_session(user)["access_token"]
         authorization = f"Bearer {token}"
         assignment = main.StaffShiftAssignment(
-            shift_date="2026-10-28",
+            shift_date=self._today(),
             shift_period="Afternoon (15:00 - 23:00)",
         )
 
@@ -893,12 +900,207 @@ class StaffShiftAssignmentTests(unittest.TestCase):
             authorization=authorization,
         )
         restored = main.get_staff_shift_assignment(
-            shift_date="2026-10-28",
+            shift_date=self._today(),
             authorization=authorization,
         )
 
         self.assertEqual(result["shift_period"], "Afternoon (15:00 - 00:00)")
         self.assertEqual(restored["shift_period"], "Afternoon (15:00 - 00:00)")
+
+
+class RoleBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.database = tempfile.TemporaryDirectory()
+        main.DB_FILE = Path(self.database.name) / "hotel_keys.db"
+        main.init_db()
+        self.shift_date = main._doha_now().date().isoformat()
+        self.admin_id = self._insert_user("manager", "admin")
+        self.reception_id = self._insert_user("frontdesk", "reception")
+        with main._database() as connection:
+            admin = connection.execute(
+                "SELECT id, username, display_name, role FROM users WHERE id = ?",
+                (self.admin_id,),
+            ).fetchone()
+            reception = connection.execute(
+                "SELECT id, username, display_name, role FROM users WHERE id = ?",
+                (self.reception_id,),
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO staff_shift_assignments
+                    (user_id, shift_date, shift_period, updated_at)
+                VALUES (?, ?, 'Morning (08:00 - 17:00)', ?)
+                """,
+                (self.reception_id, self.shift_date, main._utc_iso(main._utc_now())),
+            )
+        self.admin_token = main._create_auth_session(admin)["access_token"]
+        self.reception_token = main._create_auth_session(reception)["access_token"]
+
+    def tearDown(self):
+        self.database.cleanup()
+
+    def _insert_user(self, username, role):
+        with main._database() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO users (
+                    username, display_name, password_hash, role, created_at
+                )
+                VALUES (?, ?, 'unused', ?, ?)
+                """,
+                (username, username.title(), role, main._utc_iso(main._utc_now())),
+            )
+            return cursor.lastrowid
+
+    def _insert_log(self, shift_date, shift_period, archived=False):
+        with main._database() as connection:
+            cursor = connection.execute(
+                """
+                INSERT INTO key_logs (
+                    issued_date, staff_name, room_no, qty_issue, qty_return,
+                    status, shift_date, shift_period
+                )
+                VALUES ('2026-12-04 10:00 AM', 'Front Desk', 'Room 100',
+                        1, 1, 'RETURNED', ?, ?)
+                RETURNING id
+                """,
+                (shift_date, shift_period),
+            )
+            log_id = cursor.fetchone()["id"]
+            if archived:
+                connection.execute(
+                    """
+                    INSERT INTO key_logs_archive (
+                        id, issued_date, staff_name, room_no, qty_issue,
+                        qty_return, status, returned_time, received_by, remarks,
+                        guest_or_holder_name, shift_date, shift_period, category,
+                        is_missing, missing_qty, is_carried_forward,
+                        original_shift_date, carried_from_id, archived_at
+                    )
+                    SELECT id, issued_date, staff_name, room_no, qty_issue,
+                           qty_return, status, returned_time, received_by, remarks,
+                           guest_or_holder_name, shift_date, shift_period, category,
+                           is_missing, missing_qty, is_carried_forward,
+                           original_shift_date, carried_from_id, '2026-12-04'
+                    FROM key_logs WHERE id = ?
+                    """,
+                    (log_id,),
+                )
+                connection.execute("DELETE FROM key_logs WHERE id = ?", (log_id,))
+        return log_id
+
+    def test_reception_logs_are_limited_to_assigned_current_shift(self):
+        current_id = self._insert_log(
+            self.shift_date, "Morning (08:00 - 17:00)"
+        )
+        self._insert_log(self.shift_date, "Night (00:00 - 09:00)")
+        self._insert_log("2026-12-03", "Morning (08:00 - 17:00)")
+        self._insert_log(
+            self.shift_date, "Morning (08:00 - 17:00)", archived=True
+        )
+
+        reception_logs = main.get_logs(
+            authorization=f"Bearer {self.reception_token}"
+        )
+        admin_logs = main.get_logs(authorization=f"Bearer {self.admin_token}")
+
+        self.assertEqual([row["id"] for row in reception_logs], [current_id])
+        self.assertEqual(len(admin_logs), 4)
+
+    def test_reception_cannot_access_admin_reports_users_or_shifts(self):
+        authorization = f"Bearer {self.reception_token}"
+        with self.assertRaises(main.HTTPException) as report_error:
+            main.get_latest_daily_report(authorization=authorization)
+        with self.assertRaises(main.HTTPException) as users_error:
+            main.get_admin_users(authorization=authorization)
+        with self.assertRaises(main.HTTPException) as shifts_error:
+            main.get_admin_staff_shift_assignments(
+                shift_date=self.shift_date,
+                authorization=authorization,
+            )
+
+        self.assertEqual(report_error.exception.status_code, 403)
+        self.assertEqual(users_error.exception.status_code, 403)
+        self.assertEqual(shifts_error.exception.status_code, 403)
+
+    def test_admin_can_manage_users_and_revoke_changed_sessions(self):
+        accounts = main.get_admin_users(
+            authorization=f"Bearer {self.admin_token}"
+        )
+        self.assertEqual(len(accounts), 2)
+        self.assertNotIn("password_hash", accounts[0])
+
+        promoted = main.update_admin_user(
+            self.reception_id,
+            main.AdminUserUpdate(role="admin", is_active=True),
+            authorization=f"Bearer {self.admin_token}",
+        )
+        self.assertEqual(promoted["role"], "admin")
+        with self.assertRaises(main.HTTPException) as expired:
+            main.get_current_user(
+                authorization=f"Bearer {self.reception_token}"
+            )
+        self.assertEqual(expired.exception.status_code, 401)
+
+    def test_admin_cannot_remove_the_last_active_admin(self):
+        legacy_admin_token = "test-legacy-admin-token"
+        main.admin_tokens[legacy_admin_token] = (
+            main.time.monotonic() + main.ADMIN_TOKEN_TTL_SECONDS
+        )
+        with self.assertRaises(main.HTTPException) as error:
+            main.update_admin_user(
+                self.admin_id,
+                main.AdminUserUpdate(role="reception", is_active=True),
+                authorization=f"Bearer {legacy_admin_token}",
+            )
+        self.assertEqual(error.exception.status_code, 409)
+
+    def test_admin_can_assign_reception_shifts_for_any_date(self):
+        assignments = main.get_admin_staff_shift_assignments(
+            shift_date="2027-01-01",
+            authorization=f"Bearer {self.admin_token}",
+        )
+        self.assertEqual(len(assignments), 1)
+        self.assertIsNone(assignments[0]["shift_period"])
+
+        result = main.set_admin_staff_shift_assignment(
+            self.reception_id,
+            main.StaffShiftAssignment(
+                shift_date="2027-01-01",
+                shift_period="Night (00:00 - 09:00)",
+            ),
+            authorization=f"Bearer {self.admin_token}",
+        )
+        self.assertEqual(
+            result,
+            {
+                "user_id": self.reception_id,
+                "shift_date": "2027-01-01",
+                "shift_period": "Night (00:00 - 09:00)",
+            },
+        )
+
+    def test_reception_can_issue_only_for_its_assigned_current_shift(self):
+        item = main.KeyLogItem(
+            issued_date="04-Dec-2026 10:00 AM",
+            staff_name="Front Desk",
+            room_no="Room 204",
+            qty_issue=1,
+            shift_date=self.shift_date,
+            shift_period="Morning (08:00 - 17:00)",
+        )
+        created = main.add_log(
+            item,
+            authorization=f"Bearer {self.reception_token}",
+        )
+        self.assertIsNotNone(created["id"])
+
+        with self.assertRaises(main.HTTPException) as error:
+            main.add_log(
+                item.model_copy(update={"shift_period": "Night (00:00 - 09:00)"}),
+                authorization=f"Bearer {self.reception_token}",
+            )
+        self.assertEqual(error.exception.status_code, 403)
 
 
 class DailyReportAndArchiveTests(unittest.TestCase):
@@ -961,14 +1163,14 @@ class DailyReportAndArchiveTests(unittest.TestCase):
 
         with patch.object(
             main,
-            "_request_user",
+            "_require_admin",
             side_effect=main.HTTPException(status_code=401),
         ):
             with self.assertRaises(main.HTTPException) as error:
                 main.get_latest_daily_report()
         self.assertEqual(error.exception.status_code, 401)
 
-        with patch.object(main, "_request_user", return_value={"id": 1}):
+        with patch.object(main, "_require_admin"):
             report = main.get_latest_daily_report(authorization="******")["report"]
         self.assertEqual(report["report_date"], "2026-10-27")
         self.assertIn("Room 101", report["csv_content"])
@@ -1038,7 +1240,9 @@ class DailyReportAndArchiveTests(unittest.TestCase):
         self.assertEqual(main._run_weekly_archive(date(2026, 10, 29)), 0)
         self.assertEqual(main._run_weekly_archive(date(2026, 11, 2)), 1)
 
-        with patch.object(main, "_request_user", return_value={"id": 1}):
+        with patch.object(
+            main, "_request_user", return_value={"id": 1, "role": "admin"}
+        ):
             logs = main.get_logs(authorization="******")
         self.assertEqual({row["id"] for row in logs}, active_ids | archived_ids | {late_log_id})
 
@@ -1048,14 +1252,23 @@ class StaffLogManagementTests(unittest.TestCase):
         self.database = tempfile.TemporaryDirectory()
         main.DB_FILE = Path(self.database.name) / "hotel_keys.db"
         main.init_db()
+        self.shift_date = "2026-10-28"
+        self.shift_period = "Morning (08:00 - 17:00)"
+        self.clock_patcher = patch.object(
+            main,
+            "_doha_now",
+            return_value=datetime(2026, 10, 28, 10, tzinfo=main.DOHA_TIMEZONE),
+        )
+        self.clock_patcher.start()
 
     def tearDown(self):
+        self.clock_patcher.stop()
         self.database.cleanup()
 
     def _insert_log(self, **overrides):
         values = {
-            "shift_date": "2026-10-28",
-            "shift_period": "Morning (07:00 - 15:00)",
+            "shift_date": self.shift_date,
+            "shift_period": self.shift_period,
             "status": "PENDING",
             "is_carried_forward": 0,
             "carried_from_id": None,

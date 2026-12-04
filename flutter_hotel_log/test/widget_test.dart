@@ -898,43 +898,14 @@ void main() {
       tester.widget<NavigationRail>(find.byType(NavigationRail)).selectedIndex,
       1,
     );
-    await tester.tap(find.text('Reports').first);
-    await tester.pumpAndSettle();
-    expect(find.text('Reports & Analytics'), findsOneWidget);
-    expect(find.text('Historical key activity'), findsOneWidget);
+    expect(find.text('Reports'), findsNothing);
+    expect(find.text('Admin tools'), findsNothing);
+    expect(find.byKey(const ValueKey('reports:download-latest')), findsNothing);
     await tester.tap(find.byTooltip('Light theme'));
     await tester.pumpAndSettle();
     expect(
-      tester.widget<Text>(find.text('Historical key activity')).style?.color,
-      RamadaColors.charcoalDark,
-    );
-    expect(
-      tester
-          .widget<Text>(
-            find.text('Latest entries across all recorded dates and shifts'),
-          )
-          .style
-          ?.color,
-      const Color(0xFF475569),
-    );
-    expect(
-      tester
-          .widget<Text>(
-            find.text('Room 601  ·  Jonayed'),
-          )
-          .style
-          ?.color,
-      RamadaColors.charcoalDark,
-    );
-    expect(
       Theme.of(tester.element(find.byType(Card).first)).cardTheme.color,
       Colors.white,
-    );
-    final reportCardShape = tester.widget<Card>(find.byType(Card).last).shape!
-        as RoundedRectangleBorder;
-    expect(
-      reportCardShape.side.color,
-      const Color(0xFFD1D9E3),
     );
     await tester.tap(find.byTooltip('Dark theme'));
     await tester.pumpAndSettle();
@@ -1401,7 +1372,7 @@ void main() {
     expect(
       tester
           .widget<Text>(
-              find.text('Front desk key inventory and shift activity'))
+              find.text('Hotel key inventory and shift activity'))
           .style
           ?.color,
       const Color(0xFF526174),
@@ -1511,6 +1482,124 @@ void main() {
 
     expect(reportRequests, 1);
     expect(find.text('No daily report is available yet.'), findsOneWidget);
+  });
+
+  testWidgets('Admin session sees Admin tools and no Reception framing',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'auth_access_token': 'admin-session',
+    });
+    var reportRequests = 0;
+    final service = ApiService(
+      client: MockClient((request) async {
+        expect(request.headers['authorization'], 'Bearer admin-session');
+        if (request.method == 'GET' && request.url.path == '/auth/me') {
+          return http.Response(jsonEncode(_userJson(role: 'admin')), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          return http.Response('[]', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          reportRequests++;
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/admin/users') {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 1,
+                'username': 'admin',
+                'display_name': 'Hotel Admin',
+                'role': 'admin',
+                'created_at': '2026-12-04T10:00:00Z',
+                'is_active': true,
+              },
+              {
+                'id': 2,
+                'username': 'frontdesk',
+                'display_name': 'Front Desk',
+                'role': 'reception',
+                'created_at': '2026-12-04T10:00:00Z',
+                'is_active': true,
+              },
+            ]),
+            200,
+          );
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/admin/staff-shift-assignments') {
+          return http.Response(
+            jsonEncode([
+              {
+                'user_id': 2,
+                'username': 'frontdesk',
+                'display_name': 'Front Desk',
+                'shift_date': request.url.queryParameters['shift_date'],
+                'shift_period': 'Morning (08:00 - 17:00)',
+                'updated_at': '2026-12-04T10:00:00Z',
+              },
+            ]),
+            200,
+          );
+        }
+        if (request.method == 'GET' && request.url.path == '/admin/log-audit') {
+          return http.Response(
+            jsonEncode([
+              {
+                'id': 3,
+                'log_id': 24,
+                'actor_id': 1,
+                'actor_username': 'admin',
+                'actor_role': 'admin',
+                'action': 'CORRECT',
+                'before_json': '{"room_no":"Room 2"}',
+                'after_json': '{"room_no":"Room 3"}',
+                'created_at': '2026-12-04T10:00:00Z',
+              },
+            ]),
+            200,
+          );
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    expect(find.text('Admin tools'), findsOneWidget);
+    expect(find.textContaining('Front desk key inventory'), findsNothing);
+    expect(reportRequests, 0);
+
+    await tester.tap(find.text('Admin tools'));
+    await tester.pumpAndSettle();
+    expect(find.text('User and role management'), findsOneWidget);
+    expect(find.text('Staff shift assignments'), findsOneWidget);
+    expect(find.text('System settings'), findsOneWidget);
+    expect(find.text('Recent audit activity'), findsOneWidget);
+    expect(find.text('Hotel Admin'), findsOneWidget);
+    expect(find.textContaining('Key log #24'), findsOneWidget);
+
+    await tester.tap(find.text('Reports').first);
+    await tester.pumpAndSettle();
+    expect(
+        find.byKey(const ValueKey('reports:download-latest')), findsOneWidget);
+    expect(reportRequests, 0);
   });
 
   testWidgets('startup shows branded progress while restoring session',

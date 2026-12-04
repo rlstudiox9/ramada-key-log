@@ -822,6 +822,11 @@ class StaffShiftAssignment(BaseModel):
     shift_period: str = Field(min_length=1, max_length=64)
 
 
+class AdminUserUpdate(BaseModel):
+    role: Literal["reception", "admin"]
+    is_active: bool
+
+
 _SHIFT_PERIOD_ALIASES = {
     "morning": "Morning (08:00 - 17:00)",
     "morning (08:00 - 17:00)": "Morning (08:00 - 17:00)",
@@ -951,6 +956,49 @@ def _request_user(authorization: Optional[str]) -> dict:
     return user
 
 
+def _current_reception_shift(connection, user: dict) -> tuple[str, str]:
+    now = _doha_now()
+    shift_date = now.date().isoformat()
+    assignment = connection.execute(
+        """
+        SELECT shift_period FROM staff_shift_assignments
+        WHERE user_id = ? AND shift_date = ?
+        """,
+        (user["id"], shift_date),
+    ).fetchone()
+    if assignment is not None:
+        return shift_date, _normalize_shift_period(assignment["shift_period"])
+
+    if now.hour < 9:
+        shift_period = "Night (00:00 - 09:00)"
+    elif now.hour < 15:
+        shift_period = "Morning (08:00 - 17:00)"
+    elif now.hour < 18:
+        shift_period = "Afternoon (15:00 - 00:00)"
+    else:
+        shift_period = "Swing/Evening (18:00 - 03:00)"
+    return shift_date, shift_period
+
+
+def _require_reception_shift(
+    connection,
+    user: dict,
+    shift_date: str,
+    shift_period: str,
+) -> None:
+    if user.get("role") != "reception":
+        return
+    expected_date, expected_period = _current_reception_shift(connection, user)
+    if (
+        shift_date != expected_date
+        or _normalize_shift_period(shift_period) != expected_period
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Reception access is limited to your current shift",
+        )
+
+
 def _record_log_audit(
     connection: sqlite3.Connection | _PostgresConnection,
     *,
@@ -1040,7 +1088,7 @@ def _seed_admin_account() -> None:
             )
 
 
-def _require_admin(authorization: Optional[str]) -> None:
+def _require_admin(authorization: Optional[str]) -> Optional[dict]:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Admin authentication required")
     token = authorization.removeprefix("Bearer ").strip()
@@ -1048,11 +1096,12 @@ def _require_admin(authorization: Optional[str]) -> None:
     if user is not None:
         if user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Admin role required")
-        return
+        return user
     expires_at = admin_tokens.get(token)
     if expires_at is None or expires_at <= time.monotonic():
         admin_tokens.pop(token, None)
         raise HTTPException(status_code=401, detail="Admin session expired")
+    return None
 
 
 def _normalize_admin_item(item: KeyLogItem) -> KeyLogItem:
@@ -1267,6 +1316,82 @@ def admin_reset_user_password(
     return {"message": "Password reset successfully"}
 
 
+@app.get("/admin/users")
+def get_admin_users(authorization: Optional[str] = Header(default=None)):
+    _require_admin(authorization)
+    with _database() as connection:
+        rows = connection.execute(
+            """
+            SELECT id, username, display_name, role, created_at, is_active
+            FROM users
+            ORDER BY lower(display_name), lower(username)
+            """
+        ).fetchall()
+    return [
+        {**dict(row), "is_active": bool(row["is_active"])}
+        for row in rows
+    ]
+
+
+@app.put("/admin/users/{user_id}")
+def update_admin_user(
+    user_id: int,
+    item: AdminUserUpdate,
+    authorization: Optional[str] = Header(default=None),
+):
+    actor = _require_admin(authorization)
+    if actor is not None and actor["id"] == user_id:
+        if item.role != "admin" or not item.is_active:
+            raise HTTPException(
+                status_code=409,
+                detail="You cannot demote or deactivate your own account",
+            )
+
+    with _database() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        target = connection.execute(
+            "SELECT id, role, is_active FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
+        if target is None:
+            raise HTTPException(status_code=404, detail="User not found")
+        if (
+            target["role"] == "admin"
+            and target["is_active"]
+            and (item.role != "admin" or not item.is_active)
+        ):
+            active_admins = connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM users
+                WHERE role = 'admin' AND is_active = 1
+                """
+            ).fetchone()["count"]
+            if active_admins <= 1:
+                raise HTTPException(
+                    status_code=409,
+                    detail="At least one active admin account must remain",
+                )
+        connection.execute(
+            "UPDATE users SET role = ?, is_active = ? WHERE id = ?",
+            (item.role, item.is_active, user_id),
+        )
+        if target["role"] != item.role or not item.is_active:
+            connection.execute(
+                """
+                UPDATE auth_sessions SET revoked_at = ?
+                WHERE user_id = ? AND revoked_at IS NULL
+                """,
+                (_utc_iso(_utc_now()), user_id),
+            )
+        row = connection.execute(
+            """
+            SELECT id, username, display_name, role, created_at, is_active
+            FROM users WHERE id = ?
+            """,
+            (user_id,),
+        ).fetchone()
+    return {**dict(row), "is_active": bool(row["is_active"])}
+
+
 @app.get("/inventory")
 def get_inventory(authorization: Optional[str] = Header(default=None)):
     _request_user(authorization)
@@ -1370,17 +1495,28 @@ def admin_logout(authorization: Optional[str] = Header(default=None)):
 
 @app.get("/logs")
 def get_logs(authorization: Optional[str] = Header(default=None)):
-    _request_user(authorization)
+    user = _request_user(authorization)
     _mark_overdue_logs_as_missing()
     with _database() as connection:
-        rows = connection.execute(
-            f"""
-            SELECT {LOG_COLUMNS} FROM key_logs
-            UNION ALL
-            SELECT {LOG_COLUMNS} FROM key_logs_archive
-            ORDER BY id DESC
-            """
-        ).fetchall()
+        if user["role"] == "admin":
+            rows = connection.execute(
+                f"""
+                SELECT {LOG_COLUMNS} FROM key_logs
+                UNION ALL
+                SELECT {LOG_COLUMNS} FROM key_logs_archive
+                ORDER BY id DESC
+                """
+            ).fetchall()
+        else:
+            shift_date, shift_period = _current_reception_shift(connection, user)
+            rows = connection.execute(
+                f"""
+                SELECT {LOG_COLUMNS} FROM key_logs
+                WHERE shift_date = ? AND shift_period = ?
+                ORDER BY id DESC
+                """,
+                (shift_date, shift_period),
+            ).fetchall()
         return [dict(row) for row in rows]
 
 
@@ -1388,7 +1524,7 @@ def get_logs(authorization: Optional[str] = Header(default=None)):
 def get_latest_daily_report(
     authorization: Optional[str] = Header(default=None),
 ):
-    _request_user(authorization)
+    _require_admin(authorization)
     with _database() as connection:
         row = connection.execute(
             """
@@ -1444,6 +1580,14 @@ def get_staff_shift_assignment(
         date.fromisoformat(shift_date)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="Invalid shift date") from error
+    if (
+        user["role"] == "reception"
+        and shift_date != _doha_now().date().isoformat()
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Reception can only access the current shift assignment",
+        )
     with _database() as connection:
         row = connection.execute(
             """
@@ -1468,6 +1612,14 @@ def set_staff_shift_assignment(
         date.fromisoformat(item.shift_date)
     except ValueError as error:
         raise HTTPException(status_code=422, detail="Invalid shift date") from error
+    if (
+        user["role"] == "reception"
+        and item.shift_date != _doha_now().date().isoformat()
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Reception can only update the current shift assignment",
+        )
     shift_period = _normalize_shift_period(item.shift_period)
     with _database() as connection:
         connection.execute(
@@ -1483,6 +1635,82 @@ def set_staff_shift_assignment(
             (user["id"], item.shift_date, shift_period, _utc_iso(_utc_now())),
         )
     return {
+        "shift_date": item.shift_date,
+        "shift_period": shift_period,
+    }
+
+
+@app.get("/admin/staff-shift-assignments")
+def get_admin_staff_shift_assignments(
+    shift_date: str,
+    authorization: Optional[str] = Header(default=None),
+):
+    _require_admin(authorization)
+    try:
+        date.fromisoformat(shift_date)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="Invalid shift date") from error
+    with _database() as connection:
+        rows = connection.execute(
+            """
+            SELECT users.id AS user_id, users.username, users.display_name,
+                   staff_shift_assignments.shift_date,
+                   staff_shift_assignments.shift_period,
+                   staff_shift_assignments.updated_at
+            FROM users
+            LEFT JOIN staff_shift_assignments
+              ON staff_shift_assignments.user_id = users.id
+             AND staff_shift_assignments.shift_date = ?
+            WHERE users.role = 'reception' AND users.is_active = 1
+            ORDER BY lower(users.display_name), lower(users.username)
+            """,
+            (shift_date,),
+        ).fetchall()
+    return [
+        {
+            **dict(row),
+            "shift_date": shift_date,
+        }
+        for row in rows
+    ]
+
+
+@app.put("/admin/staff-shift-assignments/{user_id}")
+def set_admin_staff_shift_assignment(
+    user_id: int,
+    item: StaffShiftAssignment,
+    authorization: Optional[str] = Header(default=None),
+):
+    _require_admin(authorization)
+    try:
+        date.fromisoformat(item.shift_date)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail="Invalid shift date") from error
+    shift_period = _normalize_shift_period(item.shift_period)
+    with _database() as connection:
+        user = connection.execute(
+            """
+            SELECT id FROM users
+            WHERE id = ? AND role = 'reception' AND is_active = 1
+            """,
+            (user_id,),
+        ).fetchone()
+        if user is None:
+            raise HTTPException(status_code=404, detail="Active Reception user not found")
+        connection.execute(
+            """
+            INSERT INTO staff_shift_assignments (
+                user_id, shift_date, shift_period, updated_at
+            )
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id, shift_date) DO UPDATE SET
+                shift_period = excluded.shift_period,
+                updated_at = excluded.updated_at
+            """,
+            (user_id, item.shift_date, shift_period, _utc_iso(_utc_now())),
+        )
+    return {
+        "user_id": user_id,
         "shift_date": item.shift_date,
         "shift_period": shift_period,
     }
@@ -1569,7 +1797,7 @@ def carry_forward_logs(
     item: CarryForwardRequest,
     authorization: Optional[str] = Header(default=None),
 ):
-    _request_user(authorization)
+    user = _request_user(authorization)
     try:
         datetime.strptime(item.shift_date, "%Y-%m-%d")
     except ValueError as error:
@@ -1578,6 +1806,10 @@ def carry_forward_logs(
         raise HTTPException(status_code=422, detail="Staff name is required")
     shift_period = _normalize_shift_period(item.shift_period)
 
+    with _database() as connection:
+        _require_reception_shift(
+            connection, user, item.shift_date, shift_period
+        )
     _mark_overdue_logs_as_missing()
     shift_order = {
         "Morning": {"Night"},
@@ -1652,7 +1884,7 @@ def add_log(
     item: KeyLogItem,
     authorization: Optional[str] = Header(default=None),
 ):
-    _request_user(authorization)
+    user = _request_user(authorization)
     if item.check_out_date:
         try:
             date.fromisoformat(item.check_out_date)
@@ -1673,6 +1905,10 @@ def add_log(
         raise HTTPException(
             status_code=403,
             detail="New issuance records must start as pending; use admin edit for corrections",
+        )
+    with _database() as connection:
+        _require_reception_shift(
+            connection, user, item.shift_date, item.shift_period
         )
     columns = (
         "issued_date, check_out_date, staff_name, room_no, qty_issue, qty_return, "
@@ -1718,7 +1954,7 @@ def update_log(
     item: UpdateLogItem,
     authorization: Optional[str] = Header(default=None),
 ):
-    _request_user(authorization)
+    user = _request_user(authorization)
     if item.is_missing or item.status in {"MISSING", "LOST"}:
         raise HTTPException(
             status_code=403,
@@ -1726,17 +1962,30 @@ def update_log(
         )
     with _database() as connection:
         existing = connection.execute(
-            "SELECT qty_issue, qty_return FROM key_logs WHERE id = ?", (log_id,)
+            """
+            SELECT qty_issue, qty_return, shift_date, shift_period
+            FROM key_logs WHERE id = ?
+            """,
+            (log_id,),
         ).fetchone()
         table = "key_logs"
-        if existing is None:
+        if existing is None and user["role"] == "admin":
             existing = connection.execute(
-                "SELECT qty_issue, qty_return FROM key_logs_archive WHERE id = ?",
+                """
+                SELECT qty_issue, qty_return, shift_date, shift_period
+                FROM key_logs_archive WHERE id = ?
+                """,
                 (log_id,),
             ).fetchone()
             table = "key_logs_archive"
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Log {log_id} not found")
+        _require_reception_shift(
+            connection,
+            user,
+            existing["shift_date"],
+            existing["shift_period"],
+        )
         if item.qty_return < existing["qty_return"]:
             raise HTTPException(
                 status_code=422, detail="Returned quantity cannot be decreased"
@@ -1790,13 +2039,19 @@ def staff_correct_log(
         existing = connection.execute(
             "SELECT * FROM key_logs WHERE id = ?", (log_id,)
         ).fetchone()
-        if existing is None:
+        if existing is None and actor["role"] == "admin":
             table = "key_logs_archive"
             existing = connection.execute(
                 "SELECT * FROM key_logs_archive WHERE id = ?", (log_id,)
             ).fetchone()
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Log {log_id} not found")
+        _require_reception_shift(
+            connection,
+            actor,
+            existing["shift_date"],
+            existing["shift_period"],
+        )
         before = dict(existing)
         if existing["is_carried_forward"] or existing["carried_from_id"] is not None:
             raise HTTPException(
@@ -1888,13 +2143,19 @@ def staff_delete_log(
         existing = connection.execute(
             "SELECT * FROM key_logs WHERE id = ?", (log_id,)
         ).fetchone()
-        if existing is None:
+        if existing is None and actor["role"] == "admin":
             table = "key_logs_archive"
             existing = connection.execute(
                 "SELECT * FROM key_logs_archive WHERE id = ?", (log_id,)
             ).fetchone()
         if existing is None:
             raise HTTPException(status_code=404, detail=f"Log {log_id} not found")
+        _require_reception_shift(
+            connection,
+            actor,
+            existing["shift_date"],
+            existing["shift_period"],
+        )
         before = dict(existing)
         if existing["is_carried_forward"] or existing["carried_from_id"] is not None:
             raise HTTPException(
