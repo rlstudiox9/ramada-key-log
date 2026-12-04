@@ -28,7 +28,27 @@ logger = logging.getLogger(__name__)
 DOHA_TIMEZONE = ZoneInfo("Asia/Qatar")
 MAINTENANCE_INTERVAL_SECONDS = 60
 ARCHIVE_AFTER_DAYS = 7
-RETENTION_DAYS = 90
+DEFAULT_RETENTION_DAYS = 30
+MAX_RETENTION_DAYS = 36500
+
+
+def _configured_retention_days(value: Optional[str]) -> int:
+    if value is not None:
+        try:
+            retention_days = int(value)
+        except ValueError:
+            retention_days = 0
+        if 1 <= retention_days <= MAX_RETENTION_DAYS:
+            return retention_days
+        logger.warning(
+            "KEY_LOG_RETENTION_DAYS must be between 1 and %s; using the %s-day default",
+            MAX_RETENTION_DAYS,
+            DEFAULT_RETENTION_DAYS,
+        )
+    return DEFAULT_RETENTION_DAYS
+
+
+RETENTION_DAYS = _configured_retention_days(os.getenv("KEY_LOG_RETENTION_DAYS"))
 LOG_COLUMNS = (
     "id, issued_date, check_out_date, staff_name, room_no, qty_issue, "
     "qty_return, status, returned_time, received_by, remarks, "
@@ -703,6 +723,9 @@ def _run_weekly_archive(today: date) -> int:
         )
         connection.execute(
             "DELETE FROM daily_reports WHERE report_date < ?", (retention_cutoff,)
+        )
+        connection.execute(
+            "DELETE FROM key_log_audit WHERE created_at < ?", (retention_cutoff,)
         )
         connection.execute(
             """

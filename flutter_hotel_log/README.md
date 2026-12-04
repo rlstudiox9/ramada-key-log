@@ -168,8 +168,12 @@ Once weekly, completed logs older than seven days are moved from the active
 `key_logs` table to `key_logs_archive`. Active, unreturned keys continue to
 carry forward; records that have passed their overdue threshold are instead
 marked missing. Both active and archived logs remain visible through `/logs`;
-archived logs and daily report snapshots older than 90 days are purged. This
-retention window is based on the log/report date.
+archived logs and daily report snapshots older than the retention window are
+purged. Audit records are also purged when their creation time is older than
+that window. The default is 30 days; set `KEY_LOG_RETENTION_DAYS` on the
+backend service to a positive number of days (maximum 36500) to customize it.
+Active, unreturned logs are not removed. Scheduled maintenance failures are
+logged and retried without failing API requests.
 
 **Configure Postgres for durable Render persistence.** Set `DATABASE_URL` on
 the FastAPI service to the Supabase Postgres connection string and run

@@ -16,6 +16,14 @@ import main
 
 
 class DatabaseConfigurationTests(unittest.TestCase):
+    def test_retention_defaults_and_accepts_a_positive_environment_value(self):
+        self.assertEqual(main._configured_retention_days(None), 30)
+        self.assertEqual(main._configured_retention_days("15"), 15)
+
+    def test_invalid_retention_value_logs_and_uses_default(self):
+        with self.assertLogs(main.logger, level="WARNING"):
+            self.assertEqual(main._configured_retention_days("0"), 30)
+
     def test_render_requires_an_explicit_persistent_database_path(self):
         with patch.dict(os.environ, {"RENDER_SERVICE_ID": "srv-test"}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "HOTEL_KEYS_DB"):
@@ -113,6 +121,29 @@ class HealthCheckTests(unittest.TestCase):
         for path in ("/health", "/docs", "/openapi.json", "/dashboard/keys"):
             with self.subTest(path=path):
                 self.assertEqual(asyncio.run(request(path)), 200)
+
+
+class ScheduledMaintenanceFailureTests(unittest.TestCase):
+    def test_database_failure_is_logged_without_stopping_the_maintenance_loop(self):
+        async def verify_loop():
+            with patch.object(
+                main,
+                "_run_scheduled_maintenance",
+                side_effect=sqlite3.OperationalError("missing table"),
+            ), patch.object(main, "MAINTENANCE_INTERVAL_SECONDS", 3600):
+                task = asyncio.create_task(main._maintenance_loop())
+                await asyncio.sleep(0.05)
+                self.assertFalse(task.done())
+                task.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+
+        with self.assertLogs(main.logger, level="ERROR") as captured:
+            asyncio.run(verify_loop())
+        self.assertIn(
+            "Scheduled report and archive maintenance failed",
+            "\n".join(captured.output),
+        )
 
 
 class FrontendFallbackTests(unittest.TestCase):
@@ -1253,6 +1284,26 @@ class DailyReportAndArchiveTests(unittest.TestCase):
             qty_issue=1,
             qty_return=1,
         )
+        with main._database() as connection:
+            connection.executemany(
+                """
+                INSERT INTO key_log_audit
+                    (log_id, actor_id, actor_username, actor_role, action,
+                     before_json, after_json, created_at)
+                VALUES (?, 1, 'admin', 'admin', 'CORRECT', '{}', '{}', ?)
+                """,
+                [
+                    (expired_id, "2026-09-27T23:59:59+03:00"),
+                    (expired_id, "2026-09-28T00:00:00+03:00"),
+                ],
+            )
+            connection.executemany(
+                """
+                INSERT INTO daily_reports (report_date, generated_at, csv_content)
+                VALUES (?, '2026-10-28T00:00:00+03:00', 'report')
+                """,
+                [("2026-09-27",), ("2026-09-28",)],
+            )
 
         self.assertEqual(main._run_weekly_archive(date(2026, 10, 28)), 3)
         with main._database() as connection:
@@ -1266,9 +1317,23 @@ class DailyReportAndArchiveTests(unittest.TestCase):
                     "SELECT id FROM key_logs_archive"
                 ).fetchall()
             }
+            audit_dates = [
+                row["created_at"]
+                for row in connection.execute(
+                    "SELECT created_at FROM key_log_audit ORDER BY created_at"
+                ).fetchall()
+            ]
+            report_dates = [
+                row["report_date"]
+                for row in connection.execute(
+                    "SELECT report_date FROM daily_reports ORDER BY report_date"
+                ).fetchall()
+            ]
         self.assertEqual(active_ids, {pending_id, carried_child_id})
         self.assertEqual(archived_ids, {complete_id, carried_parent_id})
         self.assertNotIn(expired_id, active_ids | archived_ids)
+        self.assertEqual(audit_dates, ["2026-09-28T00:00:00+03:00"])
+        self.assertEqual(report_dates, ["2026-09-28"])
 
         late_log_id = self._insert_log(
             shift_date="2026-10-18",
