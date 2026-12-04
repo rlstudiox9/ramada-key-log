@@ -1760,13 +1760,12 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
   String? _staffRosterSyncError;
   String? _inventorySyncError;
   bool _isRefreshingInventory = false;
-  bool _isCheckingDailyReport = false;
+  bool _isDownloadingDailyReport = false;
   String? _dailyReportError;
   String? _lastActiveDate;
   String? _lastActiveShift;
   Timer? _inventoryRefreshTimer;
   Timer? _activeShiftTimer;
-  Timer? _dailyReportTimer;
 
   final List<String> shifts = [
     "Morning (08:00 - 17:00)",
@@ -1791,17 +1790,12 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
       const Duration(minutes: 1),
       (_) => _refreshActiveShift(),
     );
-    _dailyReportTimer = Timer.periodic(
-      const Duration(minutes: 1),
-      (_) => _checkForDailyReport(),
-    );
   }
 
   @override
   void dispose() {
     _inventoryRefreshTimer?.cancel();
     _activeShiftTimer?.cancel();
-    _dailyReportTimer?.cancel();
     _dashboardScrollController.dispose();
     _searchController.dispose();
     _searchFocusNode.dispose();
@@ -1947,29 +1941,21 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
       }
     }
     if (mounted) setState(() => _isLoading = false);
-    if (mounted) unawaited(_checkForDailyReport());
   }
 
-  Future<void> _checkForDailyReport() async {
-    if (_isLoading || _isCheckingDailyReport) return;
-    _isCheckingDailyReport = true;
+  Future<void> _downloadLatestDailyReport() async {
+    if (_isLoading || _isDownloadingDailyReport) return;
+    setState(() {
+      _isDownloadingDailyReport = true;
+      _dailyReportError = null;
+    });
     try {
       final report = await widget.apiService.getLatestDailyReport();
-      if (report == null) {
-        if (mounted && _dailyReportError != null) {
-          setState(() => _dailyReportError = null);
-        }
-        return;
-      }
       if (!mounted) return;
-
-      final preferences = await SharedPreferences.getInstance();
-      final lastDownloaded =
-          preferences.getString('last_daily_report_downloaded') ?? '';
-      if (report.reportDate.compareTo(lastDownloaded) <= 0) {
-        if (_dailyReportError != null) {
-          setState(() => _dailyReportError = null);
-        }
+      if (report == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No daily report is available yet.')),
+        );
         return;
       }
 
@@ -1978,24 +1964,10 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
         'ramada-key-log-daily-${report.reportDate}.csv',
         'text/csv;charset=utf-8',
       );
-      await preferences.setString(
-        'last_daily_report_downloaded',
-        report.reportDate,
-      );
-      if (!mounted) return;
-      setState(() => _dailyReportError = null);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content:
               Text('Daily key log report downloaded (${report.reportDate}).'),
-          action: SnackBarAction(
-            label: 'Download again',
-            onPressed: () => downloadTextFile(
-              report.csvContent,
-              'ramada-key-log-daily-${report.reportDate}.csv',
-              'text/csv;charset=utf-8',
-            ),
-          ),
         ),
       );
     } catch (error, stackTrace) {
@@ -2013,7 +1985,9 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
         unawaited(widget.onSessionExpired());
       }
     } finally {
-      _isCheckingDailyReport = false;
+      if (mounted) {
+        setState(() => _isDownloadingDailyReport = false);
+      }
     }
   }
 
@@ -4002,17 +3976,51 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
             borderRadius: BorderRadius.circular(13),
             border: Border.all(color: borderColor),
           ),
-          child: Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Icon(Icons.auto_mode_rounded, color: accentColor),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Daily CSV reports are generated automatically; recent reports download when this app is open.',
-                  style: TextStyle(
-                    color: secondaryTextColor,
-                    fontSize: 11,
-                    height: 1.4,
+              Row(
+                children: [
+                  Icon(Icons.auto_mode_rounded, color: accentColor),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      'Daily CSV reports are generated automatically. Download them only when requested.',
+                      style: TextStyle(
+                        color: secondaryTextColor,
+                        fontSize: 11,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (_dailyReportError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  _dailyReportError!,
+                  style: const TextStyle(color: RamadaColors.dangerText),
+                ),
+              ],
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton.icon(
+                  key: const ValueKey('reports:download-latest'),
+                  onPressed: _isDownloadingDailyReport
+                      ? null
+                      : _downloadLatestDailyReport,
+                  icon: _isDownloadingDailyReport
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_rounded),
+                  label: Text(
+                    _isDownloadingDailyReport
+                        ? 'Loading report...'
+                        : 'Download latest report',
                   ),
                 ),
               ),

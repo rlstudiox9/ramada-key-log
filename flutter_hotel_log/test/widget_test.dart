@@ -1462,6 +1462,57 @@ void main() {
     expect(preferences.getString('auth_access_token'), isNull);
   });
 
+  testWidgets('daily reports download only after explicit request',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'auth_access_token': 'admin-session',
+    });
+    var reportRequests = 0;
+    final service = ApiService(
+      client: MockClient((request) async {
+        if (request.method == 'GET' && request.url.path == '/auth/me') {
+          return http.Response(jsonEncode(_userJson(role: 'admin')), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          return http.Response('[]', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/reports/daily/latest') {
+          reportRequests++;
+          return http.Response('{"report":null}', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    expect(reportRequests, 0);
+
+    await tester.tap(find.text('Reports').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('reports:download-latest')));
+    await tester.pumpAndSettle();
+
+    expect(reportRequests, 1);
+    expect(find.text('No daily report is available yet.'), findsOneWidget);
+  });
+
   testWidgets('startup shows branded progress while restoring session',
       (tester) async {
     _disableAnimationsForTest(tester);

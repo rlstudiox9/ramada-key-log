@@ -1425,12 +1425,13 @@ def get_staff_roster(
             """
             SELECT id, name, hours, is_active
             FROM staff_roster
-            WHERE is_active = 1 OR ?
-            ORDER BY name COLLATE NOCASE
-            """,
-            (int(include_inactive),),
+            """
         ).fetchall()
-    return [_staff_roster_item(row) for row in rows]
+    members = [_staff_roster_item(row) for row in rows]
+    visible_members = [
+        member for member in members if include_inactive or member["is_active"]
+    ]
+    return sorted(visible_members, key=lambda member: member["name"].casefold())
 
 
 @app.get("/staff/shift-assignment")

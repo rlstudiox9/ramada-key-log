@@ -50,6 +50,20 @@ The backend provisions this Admin account in the configured database. `RAMADA_AD
 deployment. New accounts created from the app are always Reception / Front Desk
 accounts; users cannot select or promote themselves to Admin.
 
+To promote an existing account, run this username-targeted statement in the
+Supabase SQL Editor and confirm it returns exactly the intended account:
+
+```sql
+UPDATE public.users
+SET role = 'admin'
+WHERE lower(username) = lower('existing_username')
+RETURNING id, username, role, is_active;
+```
+
+The database permits only `reception` and `admin` roles. Sign out and back in
+(or refresh the app) after the change so the frontend reloads the account's
+current role. Do not expose this operation through public signup.
+
 Successful sign-ins create random bearer sessions that persist in the configured database and
 expire after 30 days. The browser stores the token locally, validates it with
 the backend when the app starts, and revokes it on logout. Passwords are stored
@@ -143,13 +157,12 @@ local time. It stores one CSV report for the previous calendar day in Postgres
 when configured (SQLite locally),
 including all shifts and archived records. Report creation is idempotent and
 catches up the missed dates after a short service outage. Authenticated clients
-retrieve the latest report from `GET /reports/daily/latest`. A `404` from an
-older backend without this optional route is treated as “no report available,”
-so it does not repeatedly interrupt the app. While the dashboard is open, it
-checks once per minute and downloads each newly available report; the browser
-stores the last downloaded date to avoid duplicates. Browsers cannot download
-while closed, so a report generated during an outage is available when a user
-next opens the app.
+retrieve the latest report from `GET /reports/daily/latest`. A `404` from an older
+backend without this optional
+route is treated as “no report available.” The app does not download reports
+automatically; users can explicitly download the latest CSV from Reports &
+Analytics. Reports generated during an outage remain available for download
+when a user next opens the app.
 
 Once weekly, completed logs older than seven days are moved from the active
 `key_logs` table to `key_logs_archive`. Active, unreturned keys continue to

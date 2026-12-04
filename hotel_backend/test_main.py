@@ -614,6 +614,42 @@ class StaffRosterTests(unittest.TestCase):
             )
         self.assertEqual(removed, {"message": "Staff member removed"})
 
+    def test_roster_filter_accepts_postgres_boolean_rows(self):
+        class FakeResult:
+            def fetchall(self):
+                return [
+                    {"id": 1, "name": "zebra", "hours": "08:00 - 17:00", "is_active": True},
+                    {"id": 2, "name": "Alpha", "hours": "09:00 - 18:00", "is_active": False},
+                ]
+
+        class FakeConnection:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def execute(self, query):
+                self.query = query
+                return FakeResult()
+
+        connection = FakeConnection()
+        with patch.object(main, "_database", return_value=connection):
+            with patch.object(
+                main, "_request_user", return_value={"id": 2, "role": "reception"}
+            ):
+                active = main.get_staff_roster(authorization="Bearer reception")
+            with patch.object(
+                main, "_request_user", return_value={"id": 1, "role": "admin"}
+            ):
+                all_members = main.get_staff_roster(
+                    include_inactive=True, authorization="Bearer admin"
+                )
+
+        self.assertNotIn("is_active =", connection.query)
+        self.assertEqual([member["id"] for member in active], [1])
+        self.assertEqual([member["id"] for member in all_members], [2, 1])
+
     def test_reception_cannot_view_inactive_roster_entries(self):
         with patch.object(
             main, "_request_user", return_value={"id": 2, "role": "reception"}
@@ -1288,6 +1324,19 @@ class PasswordResetWorkflowTests(unittest.TestCase):
 
     def _authorization(self, token):
         return f"Bearer {token}"
+
+    def test_promoting_existing_account_grants_admin_role_to_its_session(self):
+        with main._database() as connection:
+            connection.execute(
+                "UPDATE users SET role = 'admin' WHERE id = ?",
+                (self.reception_id,),
+            )
+
+        user = main.get_current_user(
+            authorization=self._authorization(self.reception_token)
+        )
+        self.assertEqual(user["role"], "admin")
+        main._require_admin(self._authorization(self.reception_token))
 
     def test_requests_are_persisted_and_visible_only_to_admins(self):
         existing_response = main.forgot_password(
