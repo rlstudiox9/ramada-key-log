@@ -29,8 +29,9 @@ flutter pub get
 flutter run -d chrome
 ```
 
-The app uses `https://ramadakeys.onrender.com` by default. To use a
-different backend address (for example, a local development server), pass
+The static site is served at `https://ramadakeys.onrender.com`. API requests use
+`https://keylog-9eaq.onrender.com` by default. To use a different backend
+address (for example, a local development server), pass
 `--dart-define=API_BASE_URL=http://localhost:8000` to `flutter run`.
 The backend must allow browser requests from the Flutter app origin.
 
