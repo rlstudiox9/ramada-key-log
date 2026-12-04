@@ -12,6 +12,7 @@ import 'models/auth_session.dart';
 import 'models/key_issuance.dart';
 import 'models/staff_roster_member.dart';
 import 'services/api_service.dart';
+import 'services/browser_connectivity.dart';
 import 'utils/file_download.dart';
 import 'utils/key_log_document_export.dart';
 import 'utils/key_log_export.dart';
@@ -144,6 +145,47 @@ class RamadaLoadingView extends StatelessWidget {
       );
 }
 
+class _NoInternetDialog extends StatelessWidget {
+  final bool isChecking;
+  final VoidCallback onRetry;
+
+  const _NoInternetDialog({
+    required this.isChecking,
+    required this.onRetry,
+  });
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        icon: const Icon(Icons.wifi_off_rounded, color: RamadaColors.danger),
+        title: const Text('No Internet'),
+        content: Row(
+          children: [
+            if (isChecking) ...[
+              const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+              const SizedBox(width: 14),
+            ],
+            Expanded(
+              child: Text(
+                isChecking
+                    ? 'Reconnecting...'
+                    : 'Connection lost. Waiting for the network to return.',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: isChecking ? null : onRetry,
+            child: Text(isChecking ? 'Reconnecting...' : 'Retry now'),
+          ),
+        ],
+      );
+}
+
 class RamadaKeyLogApp extends StatefulWidget {
   final ApiService? apiService;
 
@@ -156,28 +198,47 @@ class RamadaKeyLogApp extends StatefulWidget {
 class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
     with WidgetsBindingObserver {
   static const _idleLogoutDuration = Duration(minutes: 10);
+  static const _themePreferenceKey = 'app_theme_mode';
 
-  ThemeMode _themeMode = ThemeMode.dark;
+  ThemeMode _themeMode = ThemeMode.system;
   late final ApiService _apiService;
+  late final BrowserConnectivityMonitor _browserConnectivity;
+  final GlobalKey<_HotelDashboardScreenState> _dashboardKey =
+      GlobalKey<_HotelDashboardScreenState>();
   AuthSession? _session;
   bool _isRestoringSession = true;
+  bool _isOffline = false;
+  bool _isCheckingConnection = false;
   String? _authError;
   Timer? _idleLogoutTimer;
   DateTime? _lastActivityAt;
+  StreamSubscription<bool>? _connectivitySubscription;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _apiService = widget.apiService ?? ApiService();
+    _apiService.onConnectivityChanged = _handleConnectivityChange;
+    _browserConnectivity = BrowserConnectivityMonitor();
+    _isOffline = !_browserConnectivity.isOnline;
+    _connectivitySubscription =
+        _browserConnectivity.changes.listen(_handleBrowserConnectivityChange);
     _restoreSession();
   }
 
   @override
   void dispose() {
     _idleLogoutTimer?.cancel();
+    _connectivitySubscription?.cancel();
+    unawaited(_browserConnectivity.dispose());
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() {
+    if (_themeMode == ThemeMode.system) setState(() {});
   }
 
   @override
@@ -242,6 +303,16 @@ class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
 
   Future<void> _restoreSession() async {
     final preferences = await SharedPreferences.getInstance();
+    final savedTheme = preferences.getString(_themePreferenceKey);
+    if (mounted) {
+      setState(() {
+        _themeMode = switch (savedTheme) {
+          'light' => ThemeMode.light,
+          'dark' => ThemeMode.dark,
+          _ => ThemeMode.system,
+        };
+      });
+    }
     final token = preferences.getString('auth_access_token');
     if (token == null || token.isEmpty) {
       if (mounted) setState(() => _isRestoringSession = false);
@@ -316,11 +387,73 @@ class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
     if (mounted) setState(() => _session = null);
   }
 
-  void toggleTheme() {
+  bool get _isDarkTheme =>
+      _themeMode == ThemeMode.dark ||
+      (_themeMode == ThemeMode.system &&
+          WidgetsBinding.instance.platformDispatcher.platformBrightness ==
+              Brightness.dark);
+
+  void toggleTheme(Brightness currentBrightness) {
+    final nextMode =
+        currentBrightness == Brightness.dark ? ThemeMode.light : ThemeMode.dark;
     setState(() {
-      _themeMode =
-          _themeMode == ThemeMode.light ? ThemeMode.dark : ThemeMode.light;
+      _themeMode = nextMode;
     });
+    unawaited(_persistTheme(nextMode));
+  }
+
+  Future<void> _persistTheme(ThemeMode mode) async {
+    try {
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(
+        _themePreferenceKey,
+        mode == ThemeMode.dark ? 'dark' : 'light',
+      );
+    } catch (error, stackTrace) {
+      debugPrint('Could not save the selected theme: $error\n$stackTrace');
+    }
+  }
+
+  void _handleBrowserConnectivityChange(bool isOnline) {
+    if (!isOnline) {
+      _handleConnectivityChange(false);
+    } else if (_isOffline) {
+      unawaited(_retryConnection());
+    }
+  }
+
+  void _handleConnectivityChange(bool isOnline) {
+    if (!mounted) {
+      _isOffline = !isOnline;
+      return;
+    }
+    if (!isOnline) {
+      if (!_isOffline) setState(() => _isOffline = true);
+      return;
+    }
+    if (!_isOffline) return;
+    setState(() {
+      _isOffline = false;
+      _isCheckingConnection = false;
+    });
+    unawaited(_refreshAfterReconnect());
+  }
+
+  Future<void> _retryConnection() async {
+    if (_isCheckingConnection) return;
+    setState(() => _isCheckingConnection = true);
+    try {
+      await _apiService.wakeBackend();
+    } finally {
+      if (mounted && _isOffline) {
+        setState(() => _isCheckingConnection = false);
+      }
+    }
+  }
+
+  Future<void> _refreshAfterReconnect() async {
+    if (_session == null) return;
+    await _dashboardKey.currentState?.refreshAfterReconnect();
   }
 
   @override
@@ -330,23 +463,45 @@ class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
       debugShowCheckedModeBanner: false,
       themeMode: _themeMode,
       builder: (context, child) {
-        if (_session == null) return child ?? const SizedBox.shrink();
-        return Listener(
-          behavior: HitTestBehavior.translucent,
-          onPointerDown: (_) => _recordUserActivity(),
-          onPointerMove: (_) => _recordUserActivity(),
-          onPointerHover: (_) => _recordUserActivity(),
-          onPointerSignal: (_) => _recordUserActivity(),
-          child: Focus(
-            canRequestFocus: false,
-            onKeyEvent: (_, event) {
-              if (event is KeyDownEvent || event is KeyRepeatEvent) {
-                _recordUserActivity();
-              }
-              return KeyEventResult.ignored;
-            },
-            child: child ?? const SizedBox.shrink(),
-          ),
+        Widget content = child ?? const SizedBox.shrink();
+        if (_session != null) {
+          content = Listener(
+            behavior: HitTestBehavior.translucent,
+            onPointerDown: (_) => _recordUserActivity(),
+            onPointerMove: (_) => _recordUserActivity(),
+            onPointerHover: (_) => _recordUserActivity(),
+            onPointerSignal: (_) => _recordUserActivity(),
+            child: Focus(
+              canRequestFocus: false,
+              onKeyEvent: (_, event) {
+                if (event is KeyDownEvent || event is KeyRepeatEvent) {
+                  _recordUserActivity();
+                }
+                return KeyEventResult.ignored;
+              },
+              child: content,
+            ),
+          );
+        }
+        if (!_isOffline) return content;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(child: content),
+            const ModalBarrier(
+              dismissible: false,
+              color: Color(0x99000000),
+            ),
+            Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: _NoInternetDialog(
+                  isChecking: _isCheckingConnection,
+                  onRetry: () => unawaited(_retryConnection()),
+                ),
+              ),
+            ),
+          ],
         );
       },
       theme: ThemeData(
@@ -444,14 +599,16 @@ class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
                   apiService: _apiService,
                   initialError: _authError,
                   onAuthenticated: _acceptSession,
+                  onToggleTheme: toggleTheme,
+                  isDark: _isDarkTheme,
                 )
               : HotelDashboardScreen(
-                  key: ValueKey(_session!.user.id),
+                  key: _dashboardKey,
                   session: _session!,
                   onLogout: _signOut,
                   onSessionExpired: _expireSession,
                   onToggleTheme: toggleTheme,
-                  isDark: _themeMode == ThemeMode.dark,
+                  isDark: _isDarkTheme,
                   apiService: _apiService,
                 ),
     );
@@ -461,12 +618,16 @@ class _RamadaKeyLogAppState extends State<RamadaKeyLogApp>
 class AuthScreen extends StatefulWidget {
   final ApiService apiService;
   final Future<void> Function(AuthSession session) onAuthenticated;
+  final ValueChanged<Brightness> onToggleTheme;
+  final bool isDark;
   final String? initialError;
 
   const AuthScreen({
     super.key,
     required this.apiService,
     required this.onAuthenticated,
+    required this.onToggleTheme,
+    required this.isDark,
     this.initialError,
   });
 
@@ -912,6 +1073,22 @@ class _AuthScreenState extends State<AuthScreen> {
                     ],
                   );
                 },
+              ),
+            ),
+            Positioned(
+              top: 8,
+              right: 8,
+              child: SafeArea(
+                child: IconButton(
+                  tooltip: widget.isDark ? 'Light theme' : 'Dark theme',
+                  onPressed: () => widget.onToggleTheme(
+                    Theme.of(context).brightness,
+                  ),
+                  icon: Icon(
+                    widget.isDark ? Icons.light_mode : Icons.dark_mode,
+                    color: Colors.white,
+                  ),
+                ),
               ),
             ),
           ],
@@ -1721,7 +1898,7 @@ class _AuthScreenState extends State<AuthScreen> {
 }
 
 class HotelDashboardScreen extends StatefulWidget {
-  final VoidCallback onToggleTheme;
+  final ValueChanged<Brightness> onToggleTheme;
   final bool isDark;
   final ApiService apiService;
   final AuthSession session;
@@ -1797,6 +1974,12 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
       const Duration(minutes: 1),
       (_) => _refreshActiveShift(),
     );
+  }
+
+  Future<void> refreshAfterReconnect() async {
+    await _loadSavedData();
+    if (!mounted) return;
+    await _loadAdminConsole();
   }
 
   @override
@@ -3396,7 +3579,9 @@ class _HotelDashboardScreenState extends State<HotelDashboardScreen> {
                         ),
                       IconButton(
                         tooltip: widget.isDark ? 'Light theme' : 'Dark theme',
-                        onPressed: widget.onToggleTheme,
+                        onPressed: () => widget.onToggleTheme(
+                          Theme.of(context).brightness,
+                        ),
                         icon: Icon(
                           widget.isDark ? Icons.light_mode : Icons.dark_mode,
                           color: Colors.white,

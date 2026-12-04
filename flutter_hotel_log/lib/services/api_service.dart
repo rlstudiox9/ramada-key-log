@@ -46,16 +46,21 @@ class DailyKeyLogReport {
 
 class ApiService {
   ApiService({http.Client? client, Uri? baseUri})
-      : _client = client ?? http.Client(),
+      : _client = _ConnectivityAwareClient(client ?? http.Client()),
         _baseUri = baseUri ??
             Uri.parse(const String.fromEnvironment(
               'API_BASE_URL',
               defaultValue: 'https://keylog-9eaq.onrender.com',
-            ));
+            )) {
+    _client.onConnectivityChanged = (isOnline) {
+      onConnectivityChanged?.call(isOnline);
+    };
+  }
 
-  final http.Client _client;
+  final _ConnectivityAwareClient _client;
   final Uri _baseUri;
   String? accessToken;
+  void Function(bool isOnline)? onConnectivityChanged;
 
   Map<String, String> get _authHeaders =>
       accessToken == null ? const {} : {'authorization': 'Bearer $accessToken'};
@@ -66,6 +71,9 @@ class ApiService {
           .get(_baseUri.resolve('/health'))
           .timeout(const Duration(seconds: 60));
       return response.statusCode == 200;
+    } on TimeoutException {
+      onConnectivityChanged?.call(false);
+      return false;
     } catch (_) {
       return false;
     }
@@ -772,6 +780,7 @@ class ApiService {
         }
         return response;
       } on TimeoutException {
+        onConnectivityChanged?.call(false);
         if (retryTransientFailures && attempt < retryDelays.length) {
           await Future<void>.delayed(retryDelays[attempt++]);
           continue;
@@ -812,5 +821,30 @@ class ApiService {
       // Keep the response body as the error detail when it is not JSON.
     }
     throw ApiException(response.statusCode, message);
+  }
+}
+
+class _ConnectivityAwareClient extends http.BaseClient {
+  _ConnectivityAwareClient(this._inner);
+
+  final http.Client _inner;
+  void Function(bool isOnline)? onConnectivityChanged;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    late final http.StreamedResponse response;
+    try {
+      response = await _inner.send(request);
+    } catch (_) {
+      onConnectivityChanged?.call(false);
+      rethrow;
+    }
+    onConnectivityChanged?.call(true);
+    return response;
+  }
+
+  @override
+  void close() {
+    _inner.close();
   }
 }

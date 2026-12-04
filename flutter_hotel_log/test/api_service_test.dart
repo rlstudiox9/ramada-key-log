@@ -43,6 +43,24 @@ void main() {
       expect(capturedRequest.headers.containsKey('authorization'), isFalse);
     });
 
+    test('reports network loss and recovery from HTTP requests', () async {
+      var isAvailable = false;
+      final connectivityChanges = <bool>[];
+      final service = ApiService(
+        client: MockClient((_) async {
+          if (!isAvailable) throw http.ClientException('Network unavailable');
+          return http.Response('{"status":"ok"}', 200);
+        }),
+      )..onConnectivityChanged = connectivityChanges.add;
+
+      expect(await service.wakeBackend(), isFalse);
+      expect(connectivityChanges, [false]);
+
+      isAvailable = true;
+      expect(await service.wakeBackend(), isTrue);
+      expect(connectivityChanges, [false, true]);
+    });
+
     test('retries transient login failures for Admin and Reception', () async {
       for (final role in ['admin', 'reception']) {
         var attempts = 0;

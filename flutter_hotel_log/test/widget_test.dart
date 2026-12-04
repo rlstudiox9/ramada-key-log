@@ -473,7 +473,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'app_theme_mode': 'dark'});
     final logs = [
       _logJson(id: 41, room: 'Room 401', staff: 'Original Staff'),
       _logJson(id: 42, room: 'Room 402', staff: 'Original Staff'),
@@ -746,7 +746,7 @@ void main() {
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
-    SharedPreferences.setMockInitialValues({});
+    SharedPreferences.setMockInitialValues({'app_theme_mode': 'dark'});
     final activeShift = _currentShift();
     final logs = [
       {
@@ -1263,6 +1263,8 @@ void main() {
         home: AuthScreen(
           apiService: service,
           onAuthenticated: (_) async {},
+          onToggleTheme: (_) {},
+          isDark: false,
         ),
       ),
     );
@@ -1305,6 +1307,8 @@ void main() {
         home: AuthScreen(
           apiService: service,
           onAuthenticated: (_) async {},
+          onToggleTheme: (_) {},
+          isDark: false,
         ),
       ),
     );
@@ -1328,6 +1332,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     SharedPreferences.setMockInitialValues({
       'auth_access_token': 'admin-session',
+      'app_theme_mode': 'dark',
     });
     final service = ApiService(
       client: MockClient((request) async {
@@ -1371,8 +1376,7 @@ void main() {
     );
     expect(
       tester
-          .widget<Text>(
-              find.text('Hotel key inventory and shift activity'))
+          .widget<Text>(find.text('Hotel key inventory and shift activity'))
           .style
           ?.color,
       const Color(0xFF526174),
@@ -1600,6 +1604,125 @@ void main() {
     expect(
         find.byKey(const ValueKey('reports:download-latest')), findsOneWidget);
     expect(reportRequests, 0);
+  });
+
+  testWidgets('theme follows the system until a saved manual choice is made',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    ApiService createService() => ApiService(
+          client:
+              MockClient((_) async => http.Response('{"status":"ok"}', 200)),
+        );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: createService()));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Welcome Back'))).brightness,
+      Brightness.dark,
+    );
+    expect(find.byTooltip('Light theme'), findsOneWidget);
+
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Welcome Back'))).brightness,
+      Brightness.light,
+    );
+    expect(find.byTooltip('Dark theme'), findsOneWidget);
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('Light theme'));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Welcome Back'))).brightness,
+      Brightness.light,
+    );
+    var preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString('app_theme_mode'), 'light');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: createService()));
+    await tester.pumpAndSettle();
+    expect(
+      Theme.of(tester.element(find.text('Welcome Back'))).brightness,
+      Brightness.light,
+    );
+
+    await tester.tap(find.byTooltip('Dark theme'));
+    await tester.pumpAndSettle();
+    preferences = await SharedPreferences.getInstance();
+    expect(preferences.getString('app_theme_mode'), 'dark');
+    expect(
+      Theme.of(tester.element(find.text('Welcome Back'))).brightness,
+      Brightness.dark,
+    );
+  });
+
+  testWidgets('offline dialog retries and refreshes dashboard when reconnected',
+      (tester) async {
+    _disableAnimationsForTest(tester);
+    tester.view.physicalSize = const Size(1280, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({
+      'auth_access_token': 'reception-session',
+    });
+
+    var networkAvailable = true;
+    var logReads = 0;
+    final service = ApiService(
+      client: MockClient((request) async {
+        if (!networkAvailable) {
+          throw http.ClientException('Network unreachable');
+        }
+        if (request.method == 'GET' && request.url.path == '/auth/me') {
+          return http.Response(jsonEncode(_userJson(role: 'reception')), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/staff-roster') {
+          return http.Response(_activeRosterJson(), 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/inventory') {
+          return http.Response('{"total_inventory":70}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/logs') {
+          logReads++;
+          return http.Response('[]', 200);
+        }
+        if (request.method == 'GET' &&
+            request.url.path == '/staff/shift-assignment') {
+          return http.Response('{"shift_period":null}', 200);
+        }
+        if (request.method == 'POST' &&
+            request.url.path == '/logs/carry-forward') {
+          return http.Response('{"carried_count":0}', 200);
+        }
+        if (request.method == 'GET' && request.url.path == '/health') {
+          return http.Response('{"status":"ok"}', 200);
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    await tester.pumpWidget(RamadaKeyLogApp(apiService: service));
+    await tester.pumpAndSettle();
+    final logReadsBeforeDisconnect = logReads;
+
+    networkAvailable = false;
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('No Internet'), findsOneWidget);
+    expect(find.text('Retry now'), findsOneWidget);
+
+    networkAvailable = true;
+    await tester.tap(find.text('Retry now'));
+    await tester.pumpAndSettle();
+    expect(find.text('No Internet'), findsNothing);
+    expect(logReads, greaterThan(logReadsBeforeDisconnect));
   });
 
   testWidgets('startup shows branded progress while restoring session',
